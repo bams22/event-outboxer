@@ -71,7 +71,8 @@ import org.springframework.context.annotation.Import;
             "event-outboxer.publisher.no-transaction-policy=IGNORE",
             // Any explicit future runAt counts as deferred, so the deferred-event test below does
             // not have to wait a minute for the default threshold.
-            "event-outboxer.tracing.link-threshold=0s",
+            "event-outboxer.event-types.defaults.tracing.link-threshold=0s",
+            "event-outboxer.event-types.overrides.LINKED.tracing.propagation=link",
             "event-outboxer.event-types.defaults.poll-min-interval=20ms",
             "event-outboxer.event-types.defaults.poll-max-interval=50ms",
             "event-outboxer.event-types.defaults.handler-pool-size=2",
@@ -252,6 +253,60 @@ class TracingEndToEndTest {
                 .doesNotContainKey("event_outboxer.propagation");
     }
 
+    @Test
+    void immediateLinkedRetriesStartIndependentTracesForTheSameProducer() {
+        publisher.publish(EventType.of("LINKED", Payload.class), new Payload("p-3"));
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            List<SpanData> spans = exporter.getFinishedSpanItems();
+                            List<SpanData> attempts =
+                                    spans.stream()
+                                            .filter(
+                                                    s ->
+                                                            s.getName()
+                                                                    .equals(
+                                                                            "outbox process"
+                                                                                    + " LINKED"))
+                                            .toList();
+                            assertThat(attempts)
+                                    .hasSize(2)
+                                    .extracting(SpanData::getTraceId)
+                                    .doesNotHaveDuplicates();
+                            SpanData producer =
+                                    spans.stream()
+                                            .filter(
+                                                    s ->
+                                                            s.getName()
+                                                                    .equals(
+                                                                            "outbox publish"
+                                                                                    + " LINKED"))
+                                            .findFirst()
+                                            .orElseThrow();
+                            assertThat(
+                                            producer.getAttributes()
+                                                    .get(
+                                                            AttributeKey.stringKey(
+                                                                    "event_outboxer.propagation")))
+                                    .isEqualTo("link");
+                            for (SpanData attempt : attempts) {
+                                assertThat(attempt.getParentSpanId())
+                                        .isEqualTo(SpanId.getInvalid());
+                                assertThat(attempt.getTraceId())
+                                        .isNotEqualTo(producer.getTraceId());
+                                assertThat(attempt.getLinks())
+                                        .singleElement()
+                                        .satisfies(
+                                                link -> {
+                                                    assertThat(link.getSpanContext().getTraceId())
+                                                            .isEqualTo(producer.getTraceId());
+                                                    assertThat(link.getSpanContext().getSpanId())
+                                                            .isEqualTo(producer.getSpanId());
+                                                });
+                            }
+                        });
+    }
+
     record Payload(String value) {}
 
     static class DeferredHandler implements EventHandler<Payload> {
@@ -299,6 +354,23 @@ class TracingEndToEndTest {
         @Bean
         FailOnceHandler failOnceHandler() {
             return new FailOnceHandler();
+        }
+
+        @Bean
+        EventHandler<Payload> linkedHandler() {
+            return new EventHandler<>() {
+                @Override
+                public EventType<Payload> type() {
+                    return EventType.of("LINKED", Payload.class);
+                }
+
+                @Override
+                public EventOutcome handle(EventContext ctx, Payload payload) {
+                    return ctx.attempt() == 1
+                            ? EventOutcome.retry("first attempt")
+                            : EventOutcome.success();
+                }
+            };
         }
 
         @Bean

@@ -17,6 +17,7 @@ import io.github.bams22.outboxer.api.publish.PublishOptions;
 import io.github.bams22.outboxer.api.publish.PublishRequest;
 import io.github.bams22.outboxer.core.polling.PollerWaker;
 import io.github.bams22.outboxer.core.tracing.SafeOutboxTracer;
+import io.github.bams22.outboxer.core.tracing.TracePolicy;
 import io.github.bams22.outboxer.core.tracing.TracePropagationMarker;
 import io.github.bams22.outboxer.domain.EventType;
 import io.github.bams22.outboxer.domain.PendingEvent;
@@ -85,8 +86,8 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
     private final OutboxListener listener;
     private final PollerWaker waker;
     private final OutboxTracer tracer;
-    private final OutboxTracer.Propagation deferredPropagation;
-    private final Duration linkThreshold;
+    private final TracePolicy tracePolicy;
+    private final Map<String, TracePolicy> tracePolicyOverrides;
 
     /**
      * Default {@code deferredPropagation}: deferred events get a linked consumer span (ADR-0023,
@@ -124,6 +125,8 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
      * @param waker after-commit poller wake-up; {@code null} = {@link PollerWaker#NOOP}
      * @param tracer tracing port (ADR-0023), wrapped defensively; {@code null} = {@link
      *     OutboxTracer#NOOP}
+     * @param tracePolicy default policy, superseding the legacy deferred propagation and threshold
+     * @param tracePolicyOverrides resolved policies keyed by event type, empty by default
      * @param deferredPropagation span shape of a deferred event; {@code null} = {@link
      *     #DEFAULT_DEFERRED_PROPAGATION}
      * @param linkThreshold how far ahead {@code runAt} must lie for an event to count as deferred;
@@ -140,6 +143,8 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
             @Nullable OutboxListener listener,
             @Nullable PollerWaker waker,
             @Nullable OutboxTracer tracer,
+            @Nullable TracePolicy tracePolicy,
+            @Nullable Map<String, TracePolicy> tracePolicyOverrides,
             OutboxTracer.@Nullable Propagation deferredPropagation,
             @Nullable Duration linkThreshold) {
         this.store = Objects.requireNonNull(store, "store must not be null");
@@ -154,13 +159,16 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
         this.listener = listener != null ? listener : OutboxListener.NOOP;
         this.waker = waker != null ? waker : PollerWaker.NOOP;
         this.tracer = SafeOutboxTracer.wrap(tracer != null ? tracer : OutboxTracer.NOOP);
-        this.deferredPropagation =
-                deferredPropagation != null ? deferredPropagation : DEFAULT_DEFERRED_PROPAGATION;
-        if (linkThreshold != null && linkThreshold.isNegative()) {
-            throw new IllegalArgumentException(
-                    "linkThreshold must not be negative, got " + linkThreshold);
-        }
-        this.linkThreshold = linkThreshold != null ? linkThreshold : DEFAULT_LINK_THRESHOLD;
+        this.tracePolicy =
+                tracePolicy != null
+                        ? tracePolicy
+                        : TracePolicy.fromDeferredPropagation(
+                                deferredPropagation != null
+                                        ? deferredPropagation
+                                        : DEFAULT_DEFERRED_PROPAGATION,
+                                linkThreshold != null ? linkThreshold : DEFAULT_LINK_THRESHOLD);
+        this.tracePolicyOverrides =
+                tracePolicyOverrides == null ? Map.of() : Map.copyOf(tracePolicyOverrides);
     }
 
     @Override
@@ -311,9 +319,8 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
     /**
      * Builds the row to insert. Resolves {@code runAt}, the carrier to store and the propagation
      * decision (ADR-0023). An explicit {@code PublishOptions.traceContext} override always wins
-     * over the ambient context captured by the producer span; either way, an event scheduled
-     * further ahead than the link threshold is stored with the {@code link} marker and the producer
-     * span is told about it (2026-08-28 amendment). The decision is made here, once, against the
+     * over the ambient context captured by the producer span. Only the event type policy may set
+     * the reserved link marker. The decision is made here, once, against the
      * publish-time clock — retries and backlog never revisit it.
      */
     private PendingEvent buildPending(
@@ -327,8 +334,9 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
         Instant runAt = options.runAt() != null ? options.runAt() : now;
         short priority = options.priority() != null ? options.priority() : (short) 0;
         Map<String, String> explicit = options.traceContext();
-        Map<String, String> traceContext = explicit != null ? explicit : span.contextToStore();
-        if (isDeferredBeyondLinkThreshold(runAt, now)) {
+        Map<String, String> traceContext =
+                TracePropagationMarker.strip(explicit != null ? explicit : span.contextToStore());
+        if (tracePolicyOverrides.getOrDefault(eventType, tracePolicy).shouldLink(now, runAt)) {
             span.linked();
             traceContext = TracePropagationMarker.markLinked(traceContext);
         }
@@ -343,11 +351,6 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
                 .traceContext(traceContext)
                 .dedupKey(options.dedupKey())
                 .build();
-    }
-
-    private boolean isDeferredBeyondLinkThreshold(Instant runAt, Instant now) {
-        return deferredPropagation == OutboxTracer.Propagation.LINK
-                && Duration.between(now, runAt).compareTo(linkThreshold) > 0;
     }
 
     private void emitPublished(PendingEvent pe) {

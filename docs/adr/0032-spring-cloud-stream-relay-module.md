@@ -214,8 +214,10 @@ Revisit if a binder-neutral "await ack" hook appears upstream.
   facade is a two-line call.
 - The relay inherits the engine's machinery wholesale: transactional
   publish, FailureHandler retries, coalescing via `PublishOptions`,
-  `runAt`, tracing (ADR-0023 — the send runs inside the restored trace
-  context), metrics and admin visibility under one event type.
+  `runAt`, tracing, metrics and admin visibility under one event type.
+  As of 2026-12-15 the Spring Boot relay defaults to a linked root for
+  each send attempt (ADR-0023). Explicit application policies take
+  priority, including on publish-only instances.
 - Binder-agnostic: anything Spring Cloud Stream binds, the relay
   reaches.
 - Relayed payload stays readable in `psql` for the common JSON case
@@ -263,8 +265,8 @@ Revisit if a binder-neutral "await ack" hook appears upstream.
   package `io.github.bams22.outboxer.relay.stream`.
 - [ADR-0019](0019-admin-and-retention-surface.md) — the self-wiring
   Spring-surface precedent this module follows.
-- [ADR-0023](0023-tracing-spi-port-and-adapters.md) — why the relay
-  needs no tracing code of its own.
+- [ADR-0023](0023-tracing-spi-port-and-adapters.md) — the engine
+  applies the relay's policy and manages the handler span.
 - [ADR-0025](0025-binary-capable-serializer-spi-and-payload-format.md)
   — `SerializedPayload` supplies the dual-lane pattern the envelope
   mirrors; the per-type write-format override enables protobuf-writer

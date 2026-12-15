@@ -10,8 +10,8 @@
 package io.github.bams22.outboxer.spring;
 
 import io.github.bams22.outboxer.api.handle.builtin.MaxRetriesFailureHandler;
+import io.github.bams22.outboxer.core.tracing.TracePolicy;
 import io.github.bams22.outboxer.core.track.DefaultOutboxEventTracker;
-import io.github.bams22.outboxer.spi.OutboxTracer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -36,7 +36,9 @@ import org.springframework.boot.logging.LogLevel;
 @ConfigurationProperties("event-outboxer")
 public class OutboxProperties {
 
-    /** Master switch; set to {@code false} to disable all auto-configuration. */
+    /**
+     * Master switch; set to {@code false} to disable all auto-configuration.
+     */
     private boolean enabled = true;
 
     /**
@@ -88,13 +90,19 @@ public class OutboxProperties {
          */
         private String schema = "event_outboxer";
 
-        /** Optional table prefix; default empty. */
+        /**
+         * Optional table prefix; default empty.
+         */
         private String tablePrefix = "";
 
-        /** Copy successful events to the archive table before deleting. */
+        /**
+         * Copy successful events to the archive table before deleting.
+         */
         private boolean archiveEnabled = false;
 
-        /** TTL of the in-memory cache for {@code metricsSnapshot()}. */
+        /**
+         * TTL of the in-memory cache for {@code metricsSnapshot()}.
+         */
         private Duration metricsCacheTtl = Duration.ofSeconds(30);
     }
 
@@ -134,7 +142,9 @@ public class OutboxProperties {
          */
         private @Nullable String user;
 
-        /** Login password of the migration connection. */
+        /**
+         * Login password of the migration connection.
+         */
         private @Nullable String password;
 
         /**
@@ -172,22 +182,34 @@ public class OutboxProperties {
          */
         private @Nullable String uri;
 
-        /** Redis host. Used only when {@code uri} is not set. */
+        /**
+         * Redis host. Used only when {@code uri} is not set.
+         */
         private @Nullable String host;
 
-        /** Redis port. */
+        /**
+         * Redis port.
+         */
         private int port = 6379;
 
-        /** Username for Redis ACL authentication; requires {@code password}. */
+        /**
+         * Username for Redis ACL authentication; requires {@code password}.
+         */
         private @Nullable String username;
 
-        /** Password for Redis authentication. */
+        /**
+         * Password for Redis authentication.
+         */
         private @Nullable String password;
 
-        /** Database index. */
+        /**
+         * Database index.
+         */
         private int database = 0;
 
-        /** Connect over SSL/TLS. */
+        /**
+         * Connect over SSL/TLS.
+         */
         private boolean ssl = false;
 
         /**
@@ -196,7 +218,9 @@ public class OutboxProperties {
          */
         private @Nullable Duration timeout;
 
-        /** Client name reported to the server ({@code CLIENT SETNAME}). */
+        /**
+         * Client name reported to the server ({@code CLIENT SETNAME}).
+         */
         private @Nullable String clientName;
     }
 
@@ -266,7 +290,9 @@ public class OutboxProperties {
         @Getter
         @Setter
         public static class Redis {
-            /** Prefix prepended to the cache key. */
+            /**
+             * Prefix prepended to the cache key.
+             */
             private String keyPrefix = "outbox:metrics:";
         }
     }
@@ -280,7 +306,9 @@ public class OutboxProperties {
     @Getter
     @Setter
     public static class Publisher {
-        /** {@code FAIL} or {@code IGNORE}. Default: {@code FAIL}. */
+        /**
+         * {@code FAIL} or {@code IGNORE}. Default: {@code FAIL}.
+         */
         private NoTxPolicy noTransactionPolicy = NoTxPolicy.FAIL;
     }
 
@@ -337,7 +365,9 @@ public class OutboxProperties {
     @Getter
     @Setter
     public static class Retention {
-        /** Delete archive rows older than this. {@code null} (default): archive retention off. */
+        /**
+         * Delete archive rows older than this. {@code null} (default): archive retention off.
+         */
         private @Nullable Duration archiveOlderThan;
 
         /**
@@ -346,10 +376,14 @@ public class OutboxProperties {
          */
         private @Nullable Duration disabledOlderThan;
 
-        /** Rows deleted per statement; a pass loops until a batch comes back short. */
+        /**
+         * Rows deleted per statement; a pass loops until a batch comes back short.
+         */
         private int batchSize = 1000;
 
-        /** Delay between retention passes. */
+        /**
+         * Delay between retention passes.
+         */
         private Duration interval = Duration.ofHours(1);
     }
 
@@ -378,14 +412,18 @@ public class OutboxProperties {
          */
         private @Nullable Duration staleClaimThreshold;
 
-        /** Cadence of the stale-claim sweeper. */
+        /**
+         * Cadence of the stale-claim sweeper.
+         */
         private Duration staleClaimSweepInterval = Duration.ofMinutes(5);
     }
 
     @Getter
     @Setter
     public static class Dispatcher {
-        /** {@code SKIP}, {@code DISABLE} or {@code FAIL} for events with no registered handler. */
+        /**
+         * {@code SKIP}, {@code DISABLE} or {@code FAIL} for events with no registered handler.
+         */
         private UnknownPolicy unknownHandlerPolicy = UnknownPolicy.SKIP;
 
         private Duration unknownHandlerRetryDelay = Duration.ofMinutes(1);
@@ -399,7 +437,9 @@ public class OutboxProperties {
          */
         private boolean finalizeBatching = true;
 
-        /** Cap on rows per flushed finalize statement when {@code finalizeBatching} is on. */
+        /**
+         * Cap on rows per flushed finalize statement when {@code finalizeBatching} is on.
+         */
         private int finalizeBatchMaxSize = 128;
     }
 
@@ -471,6 +511,30 @@ public class OutboxProperties {
          * FailureHandlers.defaults()}.
          */
         private final Failure failure = new Failure();
+
+        /**
+         * Publish-time tracing policy. Each omitted field inherits independently.
+         */
+        private final EventTracing tracing = new EventTracing();
+    }
+
+    /**
+     * Tracing settings shared by event type defaults and overrides.
+     */
+    @Getter
+    @Setter
+    public static class EventTracing {
+        /**
+         * CHILD continues the producer trace, LINK starts a linked root for each attempt,
+         * AUTO links only when the scheduled delay exceeds the threshold. Defaults to AUTO
+         * for ordinary events and LINK for the Spring Boot stream relay.
+         */
+        private TracePolicy.@Nullable Mode propagation;
+
+        /**
+         * Non-negative scheduled delay for AUTO. The library default is one minute.
+         */
+        private @Nullable Duration linkThreshold;
     }
 
     /**
@@ -501,10 +565,14 @@ public class OutboxProperties {
          */
         private MaxRetriesFailureHandler.@Nullable ExhaustedAction exhaustedAction;
 
-        /** {@code exponential}: delay before the first retry (&gt; 0). Library default 5s. */
+        /**
+         * {@code exponential}: delay before the first retry (&gt; 0). Library default 5s.
+         */
         private @Nullable Duration baseDelay;
 
-        /** {@code exponential}: growth factor per attempt (&gt; 1.0). Library default 2.0. */
+        /**
+         * {@code exponential}: growth factor per attempt (&gt; 1.0). Library default 2.0.
+         */
         private @Nullable Double multiplier;
 
         /**
@@ -518,7 +586,9 @@ public class OutboxProperties {
          */
         private @Nullable Double jitter;
 
-        /** {@code fixed}: constant delay between attempts (&gt; 0). Library default 30s. */
+        /**
+         * {@code fixed}: constant delay between attempts (&gt; 0). Library default 30s.
+         */
         private @Nullable Duration fixedDelay;
 
         /**
@@ -528,23 +598,35 @@ public class OutboxProperties {
         private @Nullable LogLevel logLevel;
     }
 
-    /** Retry strategy of a failure policy — the leaf of the chain built from {@code failure.*}. */
+    /**
+     * Retry strategy of a failure policy — the leaf of the chain built from {@code failure.*}.
+     */
     public enum FailureStrategy {
-        /** Exponential backoff with jitter and an upper bound (the library default). */
+        /**
+         * Exponential backoff with jitter and an upper bound (the library default).
+         */
         exponential,
-        /** A constant delay between attempts. */
+        /**
+         * A constant delay between attempts.
+         */
         fixed,
-        /** No retry: the first failure applies {@code exhausted-action} immediately. */
+        /**
+         * No retry: the first failure applies {@code exhausted-action} immediately.
+         */
         none
     }
 
     @Getter
     @Setter
     public static class Worker {
-        /** Explicit worker id. When null, the engine generates one. */
+        /**
+         * Explicit worker id. When null, the engine generates one.
+         */
         private @Nullable String id;
 
-        /** Explicit hostname. When null, the engine resolves it. */
+        /**
+         * Explicit hostname. When null, the engine resolves it.
+         */
         private @Nullable String host;
 
         private Map<String, String> metadata = new LinkedHashMap<>();
@@ -553,7 +635,9 @@ public class OutboxProperties {
     @Getter
     @Setter
     public static class HandlerExecutor {
-        /** {@code platform} (default) or {@code virtual} (JDK 21+ virtual threads). */
+        /**
+         * {@code platform} (default) or {@code virtual} (JDK 21+ virtual threads).
+         */
         private ExecutorType type = ExecutorType.platform;
     }
 
@@ -583,25 +667,6 @@ public class OutboxProperties {
          * user-defined {@code OutboxTracer} bean is always honoured regardless of this flag.
          */
         private boolean enabled = true;
-
-        /**
-         * Span shape of a deferred event (ADR-0023, 2026-08-28 amendment). {@code LINK} (default):
-         * an event whose {@code runAt} lies further than {@link #linkThreshold} ahead of the
-         * publish-time clock gets a CONSUMER span that is a new root <em>linking</em> to the
-         * PRODUCER span, so a deliberately scheduled event does not stretch one trace across the
-         * delay. {@code CHILD}: every event keeps parent-child continuity however far ahead it is
-         * scheduled — the pre-0.4.0 behaviour. Decided once at publish; retries and backlog never
-         * revisit it.
-         */
-        private OutboxTracer.Propagation deferredPropagation = OutboxTracer.Propagation.LINK;
-
-        /**
-         * How far ahead of the publish-time clock {@code runAt} must lie for the event to count as
-         * deferred under {@link #deferredPropagation}. {@code PT0S} links every event with an
-         * explicit future {@code runAt}. Default: 1 minute — beyond any debounce-style {@code
-         * runAt} and beyond the decision window of tail-based samplers.
-         */
-        private Duration linkThreshold = Duration.ofMinutes(1);
     }
 
     @Getter

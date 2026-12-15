@@ -30,19 +30,16 @@ SDKs alike.
   `trace_context` column. Nothing is made current on the publishing
   thread.
 - **Handler side** — span `outbox process <eventType>`, kind
-  `CONSUMER`, parented by the *stored* context and made current (with
-  restored baggage) for the duration of the handler. Extra attributes:
-  `event_outboxer.attempt` (1-based) and `event_outboxer.worker.id`.
+  `CONSUMER`, active with restored baggage for the duration of the
+  handler. In child mode the stored context supplies its parent. Extra attributes
+  include `event_outboxer.attempt` (1-based) and `event_outboxer.worker.id`.
   When the claim swept keyed duplicates of the event
   ([ADR-0037](../adr/0037-claim-time-dedup-coalescing.md)) the span
   carries `event_outboxer.coalesced_count` and one span link per swept
-  publish whose stored carrier parses. Each retry gets a fresh span in
-  the same trace. Handler exceptions
-  are recorded (`recordException` + ERROR status).
-- **Deferred events** (ADR-0023, 2026-08-28 amendment) — when the
-  engine hands over `Propagation.LINK` (the event was published with
-  a `runAt` further ahead than `event-outboxer.tracing.link-threshold`,
-  default 1 minute), the consumer span is instead a **new root with a
+  publish whose stored carrier parses, subject to SDK limits. Each retry
+  gets a fresh span. Handler exceptions are recorded (`recordException` + ERROR status).
+- **Linked events** (ADR-0023) — when the engine selects
+  `Propagation.LINK`, each attempt starts a **new root with a
   span link** to the stored producer span, tagged
   `event_outboxer.propagation=link`; baggage is still restored from
   the stored map. The producer span of such an event carries the same
@@ -98,10 +95,9 @@ activates when the OTel API is on the classpath, using an
 
 - `event-outboxer.tracing.enabled: false` disables auto-detection of
   both tracing adapters.
-- `event-outboxer.tracing.deferred-propagation` (`link` | `child`)
-  and `event-outboxer.tracing.link-threshold` (default `1m`) decide
-  which events get the linked root span; see
-  [CONFIGURATION.md §tracing](../CONFIGURATION.md#event-outboxertracing).
+- [Per-event tracing](../CONFIGURATION.md#per-event-tracing) selects
+  `auto`, `child` or `link`. For a valid primary link, search by
+  `event_outboxer.source.trace_id` and `event_outboxer.source.span_id`.
 - A user-defined `OutboxTracer` bean always wins:
 
   ```java

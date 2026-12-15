@@ -100,7 +100,7 @@ class DefaultOutboxEventPublisherLinkThresholdTest {
     }
 
     @Test
-    void immediateEventNeverLinks() {
+    void immediateEventInAutoModeNeverLinks() {
         InMemoryEventStore store = new InMemoryEventStore();
         RecordingOutboxTracer tracer = new RecordingOutboxTracer();
 
@@ -249,6 +249,25 @@ class DefaultOutboxEventPublisherLinkThresholdTest {
         assertThat(tracer.publishSpans)
                 .extracting(s -> s.linked)
                 .containsExactly(false, true, true);
+    }
+
+    @Test
+    void explicitCarrierCannotForceALinkWhenThePolicyIsChild() {
+        var store = new InMemoryEventStore();
+        var tracer = new RecordingOutboxTracer();
+        var publisher = publisher(store, tracer, OutboxTracer.Propagation.CHILD, Duration.ZERO);
+        var options =
+                PublishOptions.builder()
+                        .traceContext(
+                                Map.of(
+                                        "baggage",
+                                        "tenant=acme",
+                                        TracePropagationMarker.KEY,
+                                        "link"))
+                        .build();
+        var id = publisher.publish(EventType.of("T", String.class), "payload", options);
+        assertThat(store.findById(id).orElseThrow().traceContext()).containsOnlyKeys("baggage");
+        assertThat(tracer.publishSpans.getFirst().linked).isFalse();
     }
 
     @Test

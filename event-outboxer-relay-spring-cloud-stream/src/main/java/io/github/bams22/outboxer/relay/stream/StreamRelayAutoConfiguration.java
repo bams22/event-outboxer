@@ -12,18 +12,23 @@ package io.github.bams22.outboxer.relay.stream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.serializer.jackson.JacksonObjectMapperFactory;
+import java.util.Map;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 
 /**
  * Self-wiring auto-configuration of the Spring Cloud Stream relay (ADR-0032) — the module ships its
@@ -50,6 +55,35 @@ import org.springframework.context.annotation.Bean;
         matchIfMissing = true)
 @EnableConfigurationProperties(StreamRelayProperties.class)
 public class StreamRelayAutoConfiguration {
+
+    /**
+     * Apply the relay default after application property sources are registered and before the
+     * publisher binds its policies. An explicit application-wide mode must win even though a
+     * per-type value would normally take precedence over it.
+     */
+    @Bean
+    static BeanFactoryPostProcessor outboxStreamRelayTracingDefault(
+            ConfigurableEnvironment environment) {
+        return beanFactory -> {
+            String mode =
+                    "event-outboxer.event-types.overrides."
+                            + StreamEnvelope.EVENT_TYPE_NAME
+                            + ".tracing.propagation";
+            Binder binder = Binder.get(environment);
+            if (binder.bind(mode, String.class).isBound()
+                    || binder.bind(
+                                    "event-outboxer.event-types.defaults.tracing.propagation",
+                                    String.class)
+                            .isBound()) {
+                return;
+            }
+            environment
+                    .getPropertySources()
+                    .addLast(
+                            new MapPropertySource(
+                                    "event-outboxer-stream-relay-tracing", Map.of(mode, "link")));
+        };
+    }
 
     /**
      * Default payload encoder. The {@link ObjectMapper} is resolved through the same chain as the

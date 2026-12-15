@@ -19,31 +19,49 @@ package io.github.bams22.outboxer.spi;
  */
 public final class OutboxTraceAttributes {
 
-    /** OTel semconv: the messaging system identifier. */
+    /**
+     * OTel semconv: the messaging system identifier.
+     */
     public static final String MESSAGING_SYSTEM = "messaging.system";
 
-    /** Value for {@link #MESSAGING_SYSTEM}. */
+    /**
+     * Value for {@link #MESSAGING_SYSTEM}.
+     */
     public static final String MESSAGING_SYSTEM_VALUE = "event_outboxer";
 
-    /** OTel semconv: {@code send} on the publish side, {@code process} on the handle side. */
+    /**
+     * OTel semconv: {@code send} on the publish side, {@code process} on the handle side.
+     */
     public static final String MESSAGING_OPERATION_TYPE = "messaging.operation.type";
 
-    /** Value for {@link #MESSAGING_OPERATION_TYPE} on the publish side. */
+    /**
+     * Value for {@link #MESSAGING_OPERATION_TYPE} on the publish side.
+     */
     public static final String OPERATION_SEND = "send";
 
-    /** Value for {@link #MESSAGING_OPERATION_TYPE} on the handle side. */
+    /**
+     * Value for {@link #MESSAGING_OPERATION_TYPE} on the handle side.
+     */
     public static final String OPERATION_PROCESS = "process";
 
-    /** OTel semconv: the event type acts as the destination name. */
+    /**
+     * OTel semconv: the event type acts as the destination name.
+     */
     public static final String MESSAGING_DESTINATION_NAME = "messaging.destination.name";
 
-    /** OTel semconv: the event UUID. */
+    /**
+     * OTel semconv: the event UUID.
+     */
     public static final String MESSAGING_MESSAGE_ID = "messaging.message.id";
 
-    /** 1-based processing attempt; consumer spans only. */
+    /**
+     * 1-based processing attempt; consumer spans only.
+     */
     public static final String ATTEMPT = "event_outboxer.attempt";
 
-    /** Worker executing the handler; consumer spans only. */
+    /**
+     * Worker executing the handler; consumer spans only.
+     */
     public static final String WORKER_ID = "event_outboxer.worker.id";
 
     /**
@@ -67,8 +85,18 @@ public final class OutboxTraceAttributes {
     public static final String COALESCED_COUNT = "event_outboxer.coalesced_count";
 
     /**
+     * Trace ID of the primary producer linked from a consumer span.
+     */
+    public static final String SOURCE_TRACE_ID = "event_outboxer.source.trace_id";
+
+    /**
+     * Span ID of the primary producer linked from a consumer span.
+     */
+    public static final String SOURCE_SPAN_ID = "event_outboxer.source.span_id";
+
+    /**
      * How the consumer span relates to the context stored at publish time (ADR-0023, 2026-08-28
-     * amendment). Set on both spans of a deferred event, always with the value {@link
+     * amendment). Set on both spans of a linked event, always with the value {@link
      * #PROPAGATION_LINK}; absent on events that keep the default parent-child continuity. The same
      * string is the key of the marker the engine persists in the event row's {@code trace_context}
      * carrier to transport that decision — the engine strips it before the map reaches an adapter
@@ -77,7 +105,7 @@ public final class OutboxTraceAttributes {
     public static final String PROPAGATION = "event_outboxer.propagation";
 
     /**
-     * Value of {@link #PROPAGATION} (span attribute and stored marker alike) for a deferred event
+     * Value of {@link #PROPAGATION} (span attribute and stored marker alike) for an event
      * whose consumer span links to the producer span instead of descending from it.
      */
     public static final String PROPAGATION_LINK = "link";

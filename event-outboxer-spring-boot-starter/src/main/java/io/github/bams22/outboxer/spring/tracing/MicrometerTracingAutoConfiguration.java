@@ -65,7 +65,7 @@ public class MicrometerTracingAutoConfiguration {
      * TracingObservationHandler} bean into one first-matching composite in bean order, and its own
      * receiver handler sits at {@code RECEIVER_TRACING_OBSERVATION_HANDLER_ORDER} (1000). Ours only
      * claims the adapter's {@code OutboxReceiverContext} but must be asked first, or the generic
-     * handler wins and deferred events silently keep the parent-child span shape.
+     * handler wins and linked events silently keep the parent-child span shape.
      */
     public static final int RECEIVER_HANDLER_ORDER = 900;
 
@@ -78,7 +78,7 @@ public class MicrometerTracingAutoConfiguration {
     }
 
     /**
-     * Handler that gives deferred events their root-plus-link consumer span (ADR-0023, 2026-08-28
+     * Handler that gives linked events their root-plus-link consumer span (ADR-0023, 2026-08-28
      * amendment). Registered unconditionally alongside the adapter so that a user-defined {@code
      * OutboxTracer} built on {@code MicrometerOutboxTracer} gets the same behaviour.
      */

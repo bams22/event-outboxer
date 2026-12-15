@@ -9,6 +9,7 @@
  */
 package io.github.bams22.outboxer.tracing.micrometer;
 
+import io.github.bams22.outboxer.spi.OutboxTraceAttributes;
 import io.github.bams22.outboxer.spi.OutboxTracer;
 import io.micrometer.observation.Observation;
 import io.micrometer.tracing.Link;
@@ -35,7 +36,7 @@ import java.util.Map;
  * <p>The extracted parent is still set on the builder before {@code setNoParent()}: on the OTel
  * bridge that is what keeps the extracted <em>baggage</em> attached to the new span, so the handler
  * sees the publisher's baggage in both modes. The Brave bridge ignores {@code setNoParent()} (and
- * renders links as tags), so on Brave a deferred event keeps the parent-child shape.
+ * renders links as tags), so on Brave a linked event keeps the parent-child shape.
  *
  * <p>Registration: the handler only claims {@link OutboxReceiverContext} and must sit <em>ahead
  * of</em> the generic receiver handler in the first-matching group, or the generic handler wins and
@@ -61,22 +62,23 @@ public class OutboxReceiverTracingObservationHandler
     @Override
     public Span.Builder customizeExtractedSpan(
             OutboxReceiverContext context, Span.Builder builder) {
-        // Duplicates the claim swept for this event (ADR-0037): one link per swept publish whose
-        // carrier parses, whatever the propagation mode of the event itself.
+        if (context.propagation() == OutboxTracer.Propagation.LINK) {
+            builder.setNoParent();
+            Map<String, String> carrier = context.getCarrier();
+            TraceContext target =
+                    carrier == null ? null : StoredTraceContexts.parse(tracer, carrier);
+            if (target != null) {
+                builder.addLink(new Link(target));
+                builder.tag(OutboxTraceAttributes.SOURCE_TRACE_ID, target.traceId());
+                builder.tag(OutboxTraceAttributes.SOURCE_SPAN_ID, target.spanId());
+            }
+        }
+        // Add swept links after the primary link so the SDK's link limit preserves the source.
         for (Map<String, String> swept : context.coalescedContexts()) {
             TraceContext sweptTarget = StoredTraceContexts.parse(tracer, swept);
             if (sweptTarget != null) {
                 builder.addLink(new Link(sweptTarget));
             }
-        }
-        if (context.propagation() != OutboxTracer.Propagation.LINK) {
-            return builder;
-        }
-        builder.setNoParent();
-        Map<String, String> carrier = context.getCarrier();
-        TraceContext target = carrier == null ? null : StoredTraceContexts.parse(tracer, carrier);
-        if (target != null) {
-            builder.addLink(new Link(target));
         }
         return builder;
     }

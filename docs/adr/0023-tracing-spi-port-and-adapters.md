@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (amended 2026-08-16: the Micrometer adapter instruments
+Accepted (amended 2026-12-15 for per-event tracing policies, see below,
+amended 2026-08-16: the Micrometer adapter instruments
 through the Observation API instead of `Tracer` / `Propagator`
 directly; amended 2026-08-28: deferred events get a linked root
 consumer span instead of a child; amended 2026-09-05: the consumer span
@@ -436,6 +437,36 @@ and no longer applies:
   links, the count remains.
 - `OutboxTraceAttributes.COALESCED_INTO` is replaced by
   `COALESCED_COUNT`.
+
+### Choose trace propagation by event type (amendment, 2026-12-15)
+
+An immediate event can fan out into thousands of sends and downstream
+handlers. The scheduled-delay rule alone leaves all that work in one
+trace. The publisher now resolves a `TracePolicy` for each event in
+both publish paths. `AUTO` keeps the 2026-08-28 rule, `CHILD` always
+continues the stored trace and `LINK` always starts a linked root on
+bridges that support it. Only CHILD and LINK reach the SPI. Storage,
+baggage, retry and coalescing semantics stay unchanged.
+
+The starter merges `propagation` and `link-threshold` independently
+under `event-types.defaults.tracing` and `event-types.overrides.<type>.tracing`.
+Explicit type settings take precedence over application defaults.
+This replaces the global Spring Boot properties from the 2026-08-28
+amendment. Only `enabled` remains under `event-outboxer.tracing`.
+The starter ignores the two removed keys. To preserve the old deferred
+LINK behaviour, set `event-types.defaults.tracing.propagation` to AUTO
+and move the threshold to `event-types.defaults.tracing.link-threshold`.
+The relay module contributes LINK for its reserved type when the
+application supplies no mode. This keeps the core independent of the
+relay and works for publish-only instances. For standalone Java use
+`tracePolicy(TracePolicy)` and `tracePolicyOverrides(Map<String, TracePolicy>)`
+on either builder.
+
+The consumer records `event_outboxer.source.trace_id` and
+`event_outboxer.source.span_id` for a valid primary link, so operators
+can find sends by producer ID. An unlinked root mode would lose this
+correlation without further limiting trace size. A separate retry mode
+would allow attempts of one event to change shape. Neither is included.
 
 ## Alternatives considered
 

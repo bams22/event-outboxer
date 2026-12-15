@@ -280,6 +280,14 @@ class OtelOutboxTracerTest {
         assertThat(link.getSpanContext().getSpanId()).isEqualTo(producer.getSpanId());
         assertThat(
                         consumer.getAttributes()
+                                .get(AttributeKey.stringKey("event_outboxer.source.trace_id")))
+                .isEqualTo(producer.getTraceId());
+        assertThat(
+                        consumer.getAttributes()
+                                .get(AttributeKey.stringKey("event_outboxer.source.span_id")))
+                .isEqualTo(producer.getSpanId());
+        assertThat(
+                        consumer.getAttributes()
                                 .get(AttributeKey.stringKey("event_outboxer.propagation")))
                 .isEqualTo("link");
         // The regular child mode never carries the attribute.
@@ -320,6 +328,14 @@ class OtelOutboxTracerTest {
 
         SpanData consumer = exporter.getFinishedSpanItems().get(0);
         assertThat(consumer.getParentSpanId()).isEqualTo(SpanId.getInvalid());
+        assertThat(
+                        consumer.getAttributes()
+                                .get(AttributeKey.stringKey("event_outboxer.source.trace_id")))
+                .isNull();
+        assertThat(
+                        consumer.getAttributes()
+                                .get(AttributeKey.stringKey("event_outboxer.source.span_id")))
+                .isNull();
         assertThat(consumer.getLinks()).isEmpty();
         assertThat(
                         consumer.getAttributes()
@@ -404,5 +420,29 @@ class OtelOutboxTracerTest {
         OutboxTracer.ProcessSpan process =
                 noop.startProcessSpan(processInfo(UUID.randomUUID(), Map.of()));
         process.close(); // nothing throws
+    }
+
+    @Test
+    void primaryLinkSurvivesTheSdkLinkLimitWhenManyDuplicatesAreSwept() {
+        var primary =
+                Map.of("traceparent", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01");
+        var duplicate =
+                Map.of("traceparent", "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01");
+        var info =
+                new OutboxTracer.ProcessSpanInfo(
+                        UUID.randomUUID(),
+                        "T",
+                        1,
+                        WORKER,
+                        primary,
+                        OutboxTracer.Propagation.LINK,
+                        null,
+                        null,
+                        java.util.Collections.nCopies(200, duplicate));
+        tracer.startProcessSpan(info).close();
+        SpanData consumer = exporter.getFinishedSpanItems().getFirst();
+        assertThat(consumer.getLinks())
+                .extracting(link -> link.getSpanContext().getSpanId())
+                .contains("1111111111111111", "2222222222222222");
     }
 }

@@ -410,8 +410,9 @@ uncaught exceptions are logged and swallowed.
 
 ## Distributed tracing
 
-The trace active at `publish()` continues into handler execution
-(ADR-0023). The mechanics:
+The [event type policy](CONFIGURATION.md#per-event-tracing) decides
+whether handler attempts continue the publisher's trace or start linked
+traces (ADR-0023).
 
 1. `publish()` starts a PRODUCER span `outbox publish <eventType>` as
    a child of the caller's current span and captures its context
@@ -419,32 +420,30 @@ The trace active at `publish()` continues into handler execution
    configured propagator emits) into the event row's `trace_context`
    column. An explicit `PublishOptions.traceContext` overrides the
    captured map.
-2. When a worker claims the event, the dispatcher starts a CONSUMER
-   span `outbox process <eventType>` as a child of the stored context
-   and makes it — baggage included — current around
-   `handler.handle(...)`. The handler's own spans (HTTP clients, JDBC,
-   ...) nest under it automatically. Each retry attempt gets a fresh
-   span in the same trace; a handler exception is recorded on the span
-   (exception event + ERROR status).
-3. **Deferred events link instead of parenting** (ADR-0023, 2026-08-28
-   amendment). An event published with a `runAt` further ahead than
-   `event-outboxer.tracing.link-threshold` (default 1 minute) would
-   otherwise stretch one trace across the whole delay — a two-day
-   trace with a hole in it that time-range search never finds and
-   tail-based samplers have long since forgotten. So for such events
-   the CONSUMER span is a **new root carrying a span link** to the
-   PRODUCER span; both spans are tagged
-   `event_outboxer.propagation=link`, baggage is still restored, and
-   every retry attempt of that event is a linked root too. The
-   decision is made once at publish time from the publisher's intent
-   (backlog and retry backoff never change a trace's shape) and rides
-   in the row's `trace_context` as the extra key
-   `event_outboxer.propagation=link`, which the engine strips before
-   the carrier reaches an adapter or `EventContext`.
-   `event-outboxer.tracing.deferred-propagation: child` restores
-   unconditional parent-child continuity. In Grafana Tempo / Jaeger
-   the linked trace shows up through the link on the consumer span
-   and, in both directions, through `messaging.message.id`.
+2. At publication, `child` keeps the stored context as parent and
+   `link` selects a new root per attempt. The default `auto` links
+   when `runAt` exceeds the publish time by more than the configured
+   threshold (one minute by default). The Spring Boot stream relay
+   defaults to `link`. The engine persists `event_outboxer.propagation=link`
+   in nonempty linked carriers and removes the marker before handing
+   them to adapters or handlers.
+3. For each attempt the dispatcher makes a CONSUMER span
+   `outbox process <eventType>` current around `handler.handle(...)`.
+   Baggage is restored in either mode. HTTP, JDBC and broker spans
+   created inside the handler nest under the consumer. Each linked
+   retry has a different trace ID and links to the same stored span.
+
+To find linked attempts in Jaeger, select the handling service and
+the execution time range, then filter by
+`event_outboxer.source.trace_id=<producer trace ID>`. Narrow the query
+to a single publication with `event_outboxer.source.span_id`.
+Both IDs are span attributes only. A missing or unreadable link target
+leaves both absent. Links to coalesced duplicates never replace the
+primary source. Both adapters add the primary link first so that a
+limit on links per span drops duplicate links first. Each new trace
+gets its own sampling decision. Splitting
+traces does not reduce the number of spans created, and `publishAll`
+still creates a producer span per event in the caller's trace.
 
 ### Span attributes
 
@@ -456,8 +455,10 @@ The trace active at `publish()` continues into handler execution
 | `messaging.message.id` | both | event UUID |
 | `event_outboxer.attempt` | consumer | 1-based attempt number |
 | `event_outboxer.worker.id` | consumer | worker executing the handler |
-| `event_outboxer.coalesced_count` | consumer | how many keyed events the claim swept as duplicates of this one (ADR-0037); present only when non-zero. Each swept event whose stored carrier parses is also a **span link** from this consumer span to that event's producer span, so the run is causally tied to every publish it covers |
-| `event_outboxer.propagation` | both | `link` on the spans of a deferred event — the consumer is a new root with a span link to the producer instead of its child; absent otherwise |
+| `event_outboxer.coalesced_count` | consumer | how many keyed events the claim swept as duplicates of this one (ADR-0037); present only when non-zero. Each valid swept context contributes a span link, subject to SDK limits |
+| `event_outboxer.propagation` | both | `link` when the policy selects a linked root |
+| `event_outboxer.source.trace_id` | consumer | trace ID of the primary linked producer |
+| `event_outboxer.source.span_id` | consumer | span ID of the primary linked producer |
 | `event_outboxer.lock.key` | consumer | the entity-lock key the handler ran under (ADR-0012); absent when the handler declares none. High-cardinality by nature — the span is where "which key is hot" belongs, the metrics carry only `event_type` |
 | `event_outboxer.lock.wait_ms` | consumer | milliseconds spent acquiring that lock, the bounded wait of ADR-0035 included; absent without a key |
 
@@ -503,7 +504,7 @@ type lands on them as a real Micrometer tag
 metrics module's assumption that event types are a bounded,
 code-defined set — never a per-tenant or per-entity string.
 
-For deferred events the Micrometer adapter needs its own receiver
+For linked events the Micrometer adapter needs its own receiver
 handler — `OutboxReceiverTracingObservationHandler`, which the starter
 registers ahead of Boot's generic one (bean order 900 vs Boot's 1000).
 Without it Boot's handler claims the context and the consumer span
@@ -512,7 +513,7 @@ such a span is the tell-tale. The link target is read from the
 carrier in the formats Boot can emit (`traceparent`, `b3`, `X-B3-*`);
 a custom propagator yields an unlinked root. The Brave bridge cannot
 detach a parent (`setNoParent()` is a no-op there) and renders links
-as tags, so on Brave deferred events keep the parent-child shape.
+as tags, so on Brave linked events keep the parent-child shape.
 
 Adapter failures never affect delivery: the engine wraps the tracer
 defensively (`SafeOutboxTracer`), so a throwing tracing backend

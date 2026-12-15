@@ -107,6 +107,9 @@ event-outboxer:
 
   event-types:
     defaults:
+      tracing:
+        # propagation: auto          # auto | child | link. Omit for built-in relay default (link).
+        link-threshold: 1m           # AUTO links only above this scheduled delay
       poll-min-interval: 500ms       # floor of the adaptive poll interval
       poll-max-interval: 10s         # ceiling of the adaptive poll interval
       poll-multiplier: 1.5           # growth factor after an empty poll; must be > 1.0
@@ -171,13 +174,6 @@ event-outboxer:
     # Auto-detection of the OutboxTracer adapters (ADR-0023). false disables
     # both; a user-defined OutboxTracer bean is honoured regardless.
     enabled: true
-    # Span shape of a deferred event (runAt further ahead than link-threshold
-    # at publish time). link = the consumer span starts a new trace and links
-    # to the producer span; child = always parent-child, however far ahead.
-    deferred-propagation: link
-    # How far ahead runAt must lie for an event to count as deferred.
-    # 0s links every event with an explicit future runAt.
-    link-threshold: 1m
 
   health:
     # Merge the outbox indicator into these Actuator health groups. Default
@@ -933,35 +929,64 @@ meters with a `MeterFilter`, never with that property. See
   **Default: `true`.** With no adapter module on the classpath the
   engine uses a zero-cost no-op tracer either way. A user-defined
   `OutboxTracer` bean always wins, regardless of this flag.
-- `deferred-propagation` — span shape of a *deferred* event, i.e. one
-  published with a `runAt` further ahead than `link-threshold`
-  (ADR-0023, 2026-08-28 amendment). `link` (default): the CONSUMER span
-  is a new root that carries a span link to the PRODUCER span, and
-  both spans are tagged `event_outboxer.propagation=link` — a
-  scheduled event does not stretch one trace across the delay, which
-  keeps time-range search, tail-based sampling and retention sane.
-  `child`: every event keeps parent-child continuity however far
-  ahead it is scheduled (the pre-0.4.0 behaviour). The decision is
-  taken once, at publish time, from the publisher's intent — backlog
-  and retry backoff never change a trace's shape. It is carried in the
-  event row's `trace_context` as the extra key
-  `event_outboxer.propagation=link`, which the engine strips before
-  the carrier reaches a tracing adapter or `EventContext`.
-  **Default: `link`.**
-- `link-threshold` — how far ahead of the publish-time clock `runAt`
-  must lie for the event to count as deferred. `0s` links every event
-  with an explicit future `runAt`; immediate publishes (no `runAt`)
-  never link. One minute clears every debounce-style `runAt` and the
-  decision window of tail-based samplers while anything a human would
-  call "scheduled" exceeds it. Ignored under
-  `deferred-propagation: child`. **Default: `1m`.**
-- On the Micrometer adapter the linked shape needs the starter's
-  `OutboxReceiverTracingObservationHandler` bean ahead of Boot's own
-  receiver handler (registered automatically, order 900 vs Boot's
-  1000); the Brave bridge cannot detach a parent, so on Brave deferred
-  events stay parent-child and get the link as tags. Custom
-  propagation formats (anything but W3C `traceparent`, `b3`,
-  `X-B3-*`) produce an unlinked root span.
+- Configure the handler trace under [per-event tracing](#per-event-tracing).
+  The starter ignores the removed keys `event-outboxer.tracing.deferred-propagation`
+  and `event-outboxer.tracing.link-threshold`. Move the threshold to
+  `event-outboxer.event-types.defaults.tracing.link-threshold`. Under
+  `event-outboxer.event-types.defaults.tracing`, use `propagation: auto`
+  for the old `deferred-propagation: link` behaviour or `propagation: child`
+  for the old `deferred-propagation: child` behaviour.
+
+### Per-event tracing
+
+Choose how a handler relates to its publisher. Set `tracing` under
+`event-outboxer.event-types.defaults` or `event-outboxer.event-types.overrides.<type>`.
+The publisher resolves each field independently, including on publish-only nodes.
+
+| `propagation` | Handler attempts |
+|---|---|
+| `auto` | Continue the trace unless the scheduled delay strictly exceeds `link-threshold`. |
+| `child` | Continue the stored producer trace even for scheduled work. |
+| `link` | Start a new trace on every attempt with a span link to the stored producer. |
+
+```yaml
+event-outboxer:
+  event-types:
+    defaults:
+      tracing:
+        propagation: auto
+        link-threshold: 1m
+    overrides:
+      SEND_EMAIL:
+        tracing:
+          propagation: link
+      UPDATE_ORDER_STATUS:
+        tracing:
+          propagation: child
+      GENERATE_REPORT:
+        tracing:
+          link-threshold: 10s
+      outboxer-stream-relay:
+        tracing:
+          propagation: link
+```
+
+A type override wins over the application default. With no explicit mode,
+the Spring Boot relay uses `link` for all bindings and other types use
+`auto`. A threshold alone leaves the mode unchanged.
+
+The threshold defaults to `1m` and must be non-negative. In `auto`,
+a delay of exactly the threshold stays in the original trace. Even
+with `0s`, immediate events stay in that trace. The publisher uses
+`runAt - now` once for each event in a batch. Retries, backlog and
+configuration changes leave the stored decision intact. See
+[distributed tracing](OBSERVABILITY.md#distributed-tracing) for search attributes.
+
+The starter registers `OutboxReceiverTracingObservationHandler` ahead of
+Boot's own Micrometer receiver handler. Use the OpenTelemetry bridge
+to split traces. Brave keeps the parent and represents links as tags.
+Micrometer recognizes W3C `traceparent`, `b3` and `X-B3-*`. Other
+formats produce a root span without a link on the OpenTelemetry bridge.
 
 ### `event-outboxer.health.*`
 

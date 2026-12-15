@@ -157,6 +157,7 @@ public class OutboxEngineAutoConfiguration {
         // Publisher fires listener callbacks directly; the engine's ListenerRegistry will subsume
         // these when the engine starts — for now, aggregate all application-registered listeners.
         OutboxListener fanout = new FanOutListener(listeners);
+        TracePolicies tracing = TracePolicies.from(properties.getEventTypes());
         return DefaultOutboxEventPublisher.builder()
                 .store(store)
                 .serializer(serializers.write())
@@ -167,8 +168,8 @@ public class OutboxEngineAutoConfiguration {
                 .listener(fanout)
                 .waker(wakeHub)
                 .tracer(resolveTracer(tracerProvider))
-                .deferredPropagation(properties.getTracing().getDeferredPropagation())
-                .linkThreshold(properties.getTracing().getLinkThreshold())
+                .tracePolicy(tracing.defaults())
+                .tracePolicyOverrides(tracing.overrides())
                 .build();
     }
 
@@ -223,6 +224,7 @@ public class OutboxEngineAutoConfiguration {
             ObjectProvider<OutboxTracer> tracerProvider,
             List<OutboxListener> listeners) {
 
+        TracePolicies tracing = TracePolicies.from(properties.getEventTypes());
         OutboxEngineBuilder builder =
                 new OutboxEngineBuilder()
                         .eventStore(store)
@@ -239,8 +241,8 @@ public class OutboxEngineAutoConfiguration {
                         .workerIdSupplier(() -> workerId)
                         .wakeHub(wakeHub)
                         .tracer(resolveTracer(tracerProvider))
-                        .deferredPropagation(properties.getTracing().getDeferredPropagation())
-                        .linkThreshold(properties.getTracing().getLinkThreshold())
+                        .tracePolicy(tracing.defaults())
+                        .tracePolicyOverrides(tracing.overrides())
                         .maintenance(mapMaintenance(properties.getMaintenance()))
                         .retention(mapRetention(properties.getRetention()))
                         .dispatcher(mapDispatcher(properties.getDispatcher()));
@@ -470,7 +472,9 @@ public class OutboxEngineAutoConfiguration {
         }
     }
 
-    /** Package-private for tests. */
+    /**
+     * Package-private for tests.
+     */
     static java.util.Optional<String> refillThresholdWarning(
             String eventType, EventTypeConfig cfg) {
         if (cfg.claimMinFree() <= cfg.handlerQueueCapacity()) {
@@ -492,7 +496,9 @@ public class OutboxEngineAutoConfiguration {
                         + " queue capacity, or raise handler-queue-capacity.");
     }
 
-    /** Package-private for tests. */
+    /**
+     * Package-private for tests.
+     */
     static java.util.Optional<String> pgLockPoolWarning(int totalHandlerThreads, int maxPoolSize) {
         if (totalHandlerThreads < maxPoolSize) {
             return java.util.Optional.empty();
@@ -521,7 +527,9 @@ public class OutboxEngineAutoConfiguration {
         return HikariSupport.maxPoolSize(dataSource);
     }
 
-    /** Loaded only after the classpath check above — keeps Hikari a truly optional dependency. */
+    /**
+     * Loaded only after the classpath check above — keeps Hikari a truly optional dependency.
+     */
     private static final class HikariSupport {
 
         private HikariSupport() {}
@@ -576,7 +584,9 @@ public class OutboxEngineAutoConfiguration {
                 .build();
     }
 
-    /** Simple fan-out to avoid constructing the core's ListenerRegistry here. */
+    /**
+     * Simple fan-out to avoid constructing the core's ListenerRegistry here.
+     */
     private static final class FanOutListener implements OutboxListener {
         private final List<OutboxListener> delegates;
 

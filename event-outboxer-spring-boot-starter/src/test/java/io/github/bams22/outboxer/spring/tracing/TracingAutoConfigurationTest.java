@@ -13,7 +13,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import io.github.bams22.outboxer.spi.OutboxTracer;
-import io.github.bams22.outboxer.spring.OutboxProperties;
 import io.github.bams22.outboxer.tracing.micrometer.MicrometerOutboxTracer;
 import io.github.bams22.outboxer.tracing.micrometer.OutboxReceiverTracingObservationHandler;
 import io.github.bams22.outboxer.tracing.otel.OtelOutboxTracer;
@@ -21,7 +20,6 @@ import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
 import io.opentelemetry.api.OpenTelemetry;
-import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -174,42 +172,6 @@ class TracingAutoConfigurationTest {
                                         .hasSingleBean(
                                                 OutboxReceiverTracingObservationHandler.class)
                                         .hasBean("customReceiverHandler"));
-    }
-
-    @Test
-    void deferredEventsLinkBeyondOneMinuteByDefault() {
-        withMicrometerTracingBeans(runner)
-                .run(
-                        context -> {
-                            OutboxProperties.Tracing tracing =
-                                    context.getBean(OutboxProperties.class).getTracing();
-                            assertThat(tracing.getDeferredPropagation())
-                                    .isEqualTo(OutboxTracer.Propagation.LINK);
-                            assertThat(tracing.getLinkThreshold()).isEqualTo(Duration.ofMinutes(1));
-                        });
-    }
-
-    @Test
-    void linkThresholdAndDeferredPropagationBind() {
-        withMicrometerTracingBeans(runner)
-                .withPropertyValues("event-outboxer.tracing.link-threshold=0s")
-                .run(
-                        context ->
-                                assertThat(
-                                                context.getBean(OutboxProperties.class)
-                                                        .getTracing()
-                                                        .getLinkThreshold())
-                                        .isEqualTo(Duration.ZERO));
-        withMicrometerTracingBeans(runner)
-                .withPropertyValues("event-outboxer.tracing.deferred-propagation=child")
-                .run(
-                        context -> {
-                            OutboxProperties.Tracing tracing =
-                                    context.getBean(OutboxProperties.class).getTracing();
-                            assertThat(tracing.getDeferredPropagation())
-                                    .isEqualTo(OutboxTracer.Propagation.CHILD);
-                            assertThat(tracing.getLinkThreshold()).isEqualTo(Duration.ofMinutes(1));
-                        });
     }
 
     @Test

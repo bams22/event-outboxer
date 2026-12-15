@@ -44,6 +44,7 @@ import io.github.bams22.outboxer.core.publish.DefaultOutboxEventPublisher;
 import io.github.bams22.outboxer.core.publish.NoTransactionPolicy;
 import io.github.bams22.outboxer.core.publish.TransactionContext;
 import io.github.bams22.outboxer.core.tracing.SafeOutboxTracer;
+import io.github.bams22.outboxer.core.tracing.TracePolicy;
 import io.github.bams22.outboxer.core.track.DefaultOutboxEventTracker;
 import io.github.bams22.outboxer.core.workerid.WorkerIdFactory;
 import io.github.bams22.outboxer.domain.EventType;
@@ -124,6 +125,8 @@ public final class OutboxEngineBuilder {
     private final List<OutboxListener> listeners = new ArrayList<>();
     private boolean includeLoggingListener = true;
     private OutboxTracer tracer = OutboxTracer.NOOP;
+    private @Nullable TracePolicy tracePolicy;
+    private Map<String, TracePolicy> tracePolicyOverrides = Map.of();
     private OutboxTracer.Propagation deferredPropagation =
             DefaultOutboxEventPublisher.DEFAULT_DEFERRED_PROPAGATION;
     private Duration linkThreshold = DefaultOutboxEventPublisher.DEFAULT_LINK_THRESHOLD;
@@ -179,7 +182,9 @@ public final class OutboxEngineBuilder {
      * Useful for a gradual format migration one event type at a time; the override serializer is
      * registered for reads automatically.
      */
-    /** Typed variant of {@link #writeSerializerOverride(String, EventSerializer)}. */
+    /**
+     * Typed variant of {@link #writeSerializerOverride(String, EventSerializer)}.
+     */
     public OutboxEngineBuilder writeSerializerOverride(
             EventType<?> type, EventSerializer serializer) {
         return writeSerializerOverride(
@@ -197,7 +202,9 @@ public final class OutboxEngineBuilder {
         return this;
     }
 
-    /** Bulk variant of {@link #writeSerializerOverride(String, EventSerializer)}. */
+    /**
+     * Bulk variant of {@link #writeSerializerOverride(String, EventSerializer)}.
+     */
     public OutboxEngineBuilder writeSerializerOverrides(Map<String, EventSerializer> overrides) {
         Objects.requireNonNull(overrides, "overrides must not be null");
         overrides.forEach(this::writeSerializerOverride);
@@ -285,7 +292,9 @@ public final class OutboxEngineBuilder {
         return this;
     }
 
-    /** Typed variant of {@link #eventTypeConfig(String, EventTypeConfig)}. */
+    /**
+     * Typed variant of {@link #eventTypeConfig(String, EventTypeConfig)}.
+     */
     public OutboxEngineBuilder eventTypeConfig(EventType<?> type, EventTypeConfig cfg) {
         return eventTypeConfig(Objects.requireNonNull(type, "type must not be null").name(), cfg);
     }
@@ -317,6 +326,23 @@ public final class OutboxEngineBuilder {
      */
     public OutboxEngineBuilder tracer(OutboxTracer tracer) {
         this.tracer = Objects.requireNonNull(tracer);
+        return this;
+    }
+
+    /**
+     * Default publish-time policy. When supplied it takes precedence over the legacy
+     * {@code deferredPropagation} and {@code linkThreshold} settings.
+     */
+    public OutboxEngineBuilder tracePolicy(TracePolicy policy) {
+        this.tracePolicy = Objects.requireNonNull(policy);
+        return this;
+    }
+
+    /**
+     * Replaces the resolved per-type policies. Unlisted types use the default policy.
+     */
+    public OutboxEngineBuilder tracePolicyOverrides(Map<String, TracePolicy> overrides) {
+        this.tracePolicyOverrides = Map.copyOf(overrides);
         return this;
     }
 
@@ -406,7 +432,9 @@ public final class OutboxEngineBuilder {
         return this;
     }
 
-    /** Retention thresholds (ADR-0019). Default: fully disabled. */
+    /**
+     * Retention thresholds (ADR-0019). Default: fully disabled.
+     */
     public OutboxEngineBuilder retention(RetentionConfig config) {
         this.retentionConfig = Objects.requireNonNull(config);
         return this;
@@ -553,6 +581,8 @@ public final class OutboxEngineBuilder {
                         .listener(listener)
                         .waker(hub)
                         .tracer(safeTracer)
+                        .tracePolicy(tracePolicy)
+                        .tracePolicyOverrides(tracePolicyOverrides)
                         .deferredPropagation(deferredPropagation)
                         .linkThreshold(linkThreshold)
                         .build();

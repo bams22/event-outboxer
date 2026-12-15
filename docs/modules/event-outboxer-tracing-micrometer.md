@@ -32,8 +32,7 @@ Practical deltas:
   `management.tracing.baggage.remote-fields` controls baggage — the
   outbox hop behaves exactly like every other outbound call in the
   app.
-- **Deferred events get a linked root span** (ADR-0023, 2026-08-28
-  amendment). The handle-side observation runs over the module's own
+- **Linked root spans** (ADR-0023). The handle-side observation runs over the module's own
   `OutboxReceiverContext`, and `OutboxReceiverTracingObservationHandler`
   — a subclass of Boot's receiver handler that claims only that
   context — turns the span of an event the engine marked `LINK` into
@@ -45,7 +44,7 @@ Practical deltas:
   vs Boot's 1000). Without it the generic handler wins and the span
   silently stays a child — the `event_outboxer.propagation=link` tag
   then betrays the mis-wiring. Brave ignores `setNoParent()`, so on
-  the Brave bridge deferred events keep the parent-child shape and
+  the Brave bridge linked events keep the parent-child shape and
   get the link as tags.
 - **The current *observation* is set around the handler**, not just
   the current span. That is what `ContextPropagatingTaskDecorator`,
@@ -124,10 +123,9 @@ would emit timers and no spans, and the OTel adapter takes over.
 
 - `event-outboxer.tracing.enabled: false` disables adapter
   auto-detection (both modules).
-- `event-outboxer.tracing.deferred-propagation` (`link` | `child`)
-  and `event-outboxer.tracing.link-threshold` (default `1m`) decide
-  which events get the linked root span; see
-  [CONFIGURATION.md §tracing](../CONFIGURATION.md#event-outboxertracing).
+- [Per-event tracing](../CONFIGURATION.md#per-event-tracing) selects
+  `auto`, `child` or `link`. For a valid primary link, search by
+  `event_outboxer.source.trace_id` and `event_outboxer.source.span_id`.
 - `event-outboxer.metrics.prefix` renames the observations — and with
   them the four meters above — exactly as it renames the listener's
   metrics. The starter binds it for both modules.
@@ -161,7 +159,7 @@ context, so if it came first the carrier would silently stay empty and
 the span names would be mangled through `SpanNameUtil.toLowerHyphen`
 (`outbox publish -order-created`); and the generic receiver handler
 also matches the outbox context, so if it preceded
-`OutboxReceiverTracingObservationHandler` deferred events would
+`OutboxReceiverTracingObservationHandler` linked events would
 silently keep the parent-child shape. The three-argument constructor
 `MicrometerOutboxTracer(registry, tracer, prefix)` sets the
 observation/meter prefix outside Spring.

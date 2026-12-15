@@ -36,12 +36,13 @@ Transactional Outbox pattern.
   max-retries → backoff) — configured per event type in YAML
   (`event-outboxer.event-types.*.failure.*`) or as `@OutboxFailureHandler`
   beans; each handler type may have its own policy.
-- **End-to-end trace continuity**: the trace active at `publish()` continues
-  into handler execution — a PRODUCER span per insert, its W3C context stored
-  with the event, a CONSUMER span per handler attempt. Optional adapters for
+- **[Per-event tracing](docs/CONFIGURATION.md#per-event-tracing)** lets each
+  handler continue the producer trace or start a linked trace per attempt.
+  The automatic mode uses the scheduled delay. The Spring Boot stream relay
+  defaults to linked traces. Optional adapters support
   OpenTelemetry (`event-outboxer-tracing-otel`, works with the OTel Java
   agent) and Micrometer Tracing (`event-outboxer-tracing-micrometer`),
-  auto-detected by the starter.
+  both auto-detected by the starter.
 - **Track an event by its id**: the id returned by `publish()` is the
   handle — `OutboxEventTracker` offers a status lookup and a bounded,
   database-polled await, on any instance. No result values: the outbox

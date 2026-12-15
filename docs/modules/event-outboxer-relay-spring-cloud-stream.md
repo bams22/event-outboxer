@@ -145,6 +145,12 @@ Spring surface by design.
 
 ### With Spring Boot
 
+With tracing enabled, the relay defaults to a linked root per send attempt.
+Set `event-outboxer.event-types.overrides.outboxer-stream-relay.tracing.propagation`
+to `child` to continue the producer trace or `auto` to use the scheduled
+delay. An explicit application-wide mode also overrides the built-in
+default. All bindings share this [policy](../CONFIGURATION.md#per-event-tracing).
+
 ```xml
 <dependency>
     <groupId>io.github.bams22</groupId>

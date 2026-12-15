@@ -28,7 +28,7 @@ import org.jspecify.annotations.Nullable;
 final class StoredTraceContexts {
 
     private static final Pattern TRACEPARENT =
-            Pattern.compile("^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$");
+            Pattern.compile("^(?!ff)[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$");
 
     private static final Pattern B3_SINGLE =
             Pattern.compile(

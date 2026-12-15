@@ -42,8 +42,8 @@ import org.jspecify.annotations.Nullable;
  * <p>Handle side: extracts the stored map, starts a {@link SpanKind#CONSUMER} span {@code "outbox
  * process <eventType>"} and makes it (baggage included) current on the worker thread until the
  * handle closes. With {@link OutboxTracer.Propagation#CHILD} the span is a child of the extracted
- * context; with {@link OutboxTracer.Propagation#LINK} — a deferred event, ADR-0023 2026-08-28
- * amendment — it is a new root carrying a span link to the extracted producer span, tagged {@code
+ * context. With {@link OutboxTracer.Propagation#LINK} it is a new root carrying a span link to
+ * the extracted producer span, tagged {@code
  * event_outboxer.propagation=link}. Baggage is restored from the stored map in both modes.
  *
  * <p>Propagation format follows the {@link OpenTelemetry} instance's configured propagators
@@ -55,7 +55,9 @@ import org.jspecify.annotations.Nullable;
  */
 public final class OtelOutboxTracer implements OutboxTracer {
 
-    /** Instrumentation scope name reported on every span emitted by this adapter. */
+    /**
+     * Instrumentation scope name reported on every span emitted by this adapter.
+     */
     public static final String INSTRUMENTATION_SCOPE = "io.github.bams22.event-outboxer";
 
     private final Tracer tracer;
@@ -123,6 +125,27 @@ public final class OtelOutboxTracer implements OutboxTracer {
                         OutboxTraceAttributes.LOCK_WAIT_MS, info.lockWait().toMillis());
             }
         }
+        Context scopeParent;
+        if (info.propagation() == Propagation.LINK) {
+            // Linked event (ADR-0023): a new root that links to the stored
+            // producer context. The extracted context is still the baggage source — only the span
+            // parent is dropped, so the handler sees the publisher's baggage either way.
+            SpanContext linkTarget = Span.fromContext(extracted).getSpanContext();
+            builder.setNoParent();
+            if (linkTarget.isValid()) {
+                builder.addLink(linkTarget);
+                builder.setAttribute(
+                        OutboxTraceAttributes.SOURCE_TRACE_ID, linkTarget.getTraceId());
+                builder.setAttribute(OutboxTraceAttributes.SOURCE_SPAN_ID, linkTarget.getSpanId());
+            }
+            builder.setAttribute(
+                    OutboxTraceAttributes.PROPAGATION, OutboxTraceAttributes.PROPAGATION_LINK);
+            scopeParent = Context.root().with(Baggage.fromContext(extracted));
+        } else {
+            builder.setParent(extracted);
+            scopeParent = extracted;
+        }
+        // Add swept links after the primary link so the SDK's link limit preserves the source.
         if (!info.coalescedContexts().isEmpty()) {
             // Duplicates the claim swept for this event (ADR-0037): count them, and link every
             // swept publish whose carrier parses, so the run is causally tied to what it covers.
@@ -138,23 +161,6 @@ public final class OtelOutboxTracer implements OutboxTracer {
                     builder.addLink(swept);
                 }
             }
-        }
-        Context scopeParent;
-        if (info.propagation() == Propagation.LINK) {
-            // Deferred event (ADR-0023, 2026-08-28 amendment): a new root that links to the stored
-            // producer context. The extracted context is still the baggage source — only the span
-            // parent is dropped, so the handler sees the publisher's baggage either way.
-            SpanContext linkTarget = Span.fromContext(extracted).getSpanContext();
-            builder.setNoParent();
-            if (linkTarget.isValid()) {
-                builder.addLink(linkTarget);
-            }
-            builder.setAttribute(
-                    OutboxTraceAttributes.PROPAGATION, OutboxTraceAttributes.PROPAGATION_LINK);
-            scopeParent = Context.root().with(Baggage.fromContext(extracted));
-        } else {
-            builder.setParent(extracted);
-            scopeParent = extracted;
         }
         Span span = builder.startSpan();
         // scopeParent.with(span), NOT current().with(span): restores the extracted baggage for the

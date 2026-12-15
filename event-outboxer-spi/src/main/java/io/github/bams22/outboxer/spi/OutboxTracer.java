@@ -30,11 +30,9 @@ import org.jspecify.annotations.Nullable;
  * on claim. Values must be plain strings: the PostgreSQL adapter rejects nested structures.
  *
  * <p>How the CONSUMER span relates to the stored context is decided by the engine at publish time
- * and handed to the adapter as {@link ProcessSpanInfo#propagation()}: {@link Propagation#CHILD} for
- * events processed soon after publication, {@link Propagation#LINK} for events scheduled far enough
- * into the future that a parent-child relationship would stretch one trace across the delay
- * (ADR-0023, 2026-08-28 amendment). Adapters never see the marker the engine persists to carry that
- * decision — they only see the outcome.
+ * and handed to the adapter as {@link ProcessSpanInfo#propagation()}. The event type policy
+ * selects {@link Propagation#CHILD} or {@link Propagation#LINK}, optionally based on the
+ * scheduled delay (ADR-0023). Adapters receive the outcome without the stored marker.
  *
  * <p>Implementations MUST be thread-safe and SHOULD be cheap when no trace is active. The engine
  * additionally shields itself from implementation failures (every call is routed through a
@@ -66,16 +64,21 @@ public interface OutboxTracer {
      */
     ProcessSpan startProcessSpan(ProcessSpanInfo info);
 
-    /** No-op tracer used when no tracing adapter is wired. */
+    /**
+     * No-op tracer used when no tracing adapter is wired.
+     */
     OutboxTracer NOOP = new NoopOutboxTracer();
 
-    /** How the CONSUMER span relates to the context stored at publish time. */
+    /**
+     * How the CONSUMER span relates to the context stored at publish time.
+     */
     enum Propagation {
-        /** The consumer span is a child of the stored context — one trace across the outbox hop. */
+        /**
+         * The consumer span is a child of the stored context — one trace across the outbox hop.
+         */
         CHILD,
         /**
-         * The consumer span is a new root that links to the stored context. Chosen by the engine
-         * when the event was scheduled further into the future than the configured link threshold.
+         * The consumer span is a new root that links to the stored context.
          */
         LINK
     }
@@ -94,7 +97,7 @@ public interface OutboxTracer {
         Map<String, String> contextToStore();
 
         /**
-         * The event was scheduled beyond the engine's link threshold, so its consumer span will
+         * The publish-time policy chose a linked root, so its consumer span will
          * {@linkplain Propagation#LINK link} to this span instead of descending from it.
          * Implementations should tag the span {@link OutboxTraceAttributes#PROPAGATION} {@code =}
          * {@link OutboxTraceAttributes#PROPAGATION_LINK} so operators can see why this producer has
@@ -102,10 +105,14 @@ public interface OutboxTracer {
          */
         default void linked() {}
 
-        /** Records a publish failure on the span (exception plus ERROR status). */
+        /**
+         * Records a publish failure on the span (exception plus ERROR status).
+         */
         void error(Throwable error);
 
-        /** Ends the span. Idempotent; never makes or leaves anything current. */
+        /**
+         * Ends the span. Idempotent; never makes or leaves anything current.
+         */
         @Override
         void close();
     }
@@ -116,7 +123,9 @@ public interface OutboxTracer {
      */
     interface ProcessSpan extends AutoCloseable {
 
-        /** Records the handler exception on the span (exception plus ERROR status). */
+        /**
+         * Records the handler exception on the span (exception plus ERROR status).
+         */
         void error(Throwable error);
 
         /**
@@ -170,7 +179,9 @@ public interface OutboxTracer {
                     coalescedContexts == null ? List.of() : List.copyOf(coalescedContexts);
         }
 
-        /** Pre-ADR-0037 shape: nothing coalesced. */
+        /**
+         * Pre-ADR-0037 shape: nothing coalesced.
+         */
         public ProcessSpanInfo(
                 UUID eventId,
                 String eventType,
@@ -192,7 +203,9 @@ public interface OutboxTracer {
                     List.of());
         }
 
-        /** Pre-lock-attribute shape (before 2026-09-05): no lock key. */
+        /**
+         * Pre-lock-attribute shape (before 2026-09-05): no lock key.
+         */
         public ProcessSpanInfo(
                 UUID eventId,
                 String eventType,
@@ -203,7 +216,9 @@ public interface OutboxTracer {
             this(eventId, eventType, attempt, workerId, storedContext, propagation, null, null);
         }
 
-        /** Pre-0.4.0 shape: {@link Propagation#CHILD}. */
+        /**
+         * Pre-0.4.0 shape: {@link Propagation#CHILD}.
+         */
         public ProcessSpanInfo(
                 UUID eventId,
                 String eventType,

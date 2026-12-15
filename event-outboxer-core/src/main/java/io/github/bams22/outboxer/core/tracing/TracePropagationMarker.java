@@ -18,8 +18,8 @@ import java.util.Map;
  * The engine-internal marker that carries the publish-time propagation decision (ADR-0023,
  * 2026-08-28 amendment) inside the event row's {@code trace_context} carrier.
  *
- * <p>The publisher decides {@link OutboxTracer.Propagation#LINK} for events scheduled beyond the
- * link threshold and records it as the entry {@code event_outboxer.propagation=link} next to the
+ * <p>The publisher selects {@link OutboxTracer.Propagation#LINK} according to the event type policy
+ * and records it as the entry {@code event_outboxer.propagation=link} next to the
  * propagator's own keys — the only place a decision made at publish time can survive until the
  * event is claimed days later, without a schema change. The dispatcher reads and strips the entry
  * before the carrier reaches the tracer or the handler, so propagators, adapters and handler code
@@ -27,7 +27,9 @@ import java.util.Map;
  */
 public final class TracePropagationMarker {
 
-    /** Carrier key of the marker; deliberately the same string as the span attribute. */
+    /**
+     * Carrier key of the marker; deliberately the same string as the span attribute.
+     */
     public static final String KEY = OutboxTraceAttributes.PROPAGATION;
 
     private TracePropagationMarker() {}

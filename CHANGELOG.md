@@ -8,6 +8,12 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Breaking
+- Removed the Spring Boot properties `event-outboxer.tracing.deferred-propagation`
+  and `event-outboxer.tracing.link-threshold` and their Java accessors.
+  Move both settings to `event-outboxer.event-types.defaults.tracing`.
+  Use `propagation: auto` for the old deferred `link` behaviour or
+  `propagation: child` to keep every attempt in the producer trace.
+  The threshold keeps its name, `link-threshold`.
 - Relay handlers now require `AcknowledgedStreamSender` instead of raw `StreamOperations`.
   Auto-configuration requires explicit acknowledged Kafka bindings or a custom confirming sender.
   See the relay module migration guide. No database migration is required.
@@ -15,7 +21,15 @@ All notable changes to this project are documented here. Format follows
   registry. Third-party stores should implement `EventStore.sweepStaleOwned`; its safe default
   does no sweeping. The engine no longer uses global age-only sweeping.
 
+### Added
+- Configure `auto`, `child` or `link` and a link threshold per event type.
+  Linked consumer spans expose `event_outboxer.source.trace_id` and
+  `event_outboxer.source.span_id` for searches by producer.
+
 ### Changed
+- Spring Boot stream relay sends default to linked traces. Other events
+  keep the one-minute automatic threshold. Explicit modes take priority.
+  See [per-event tracing](docs/CONFIGURATION.md#per-event-tracing).
 - Prefer `PublishOptions.coalescingKey` and relay `serializePerKey` / `serialize-per-key`.
   Previous names remain deprecated aliases. Coalescing discards redundant payloads and is not
   idempotent publication; per-key serialization is not FIFO ordering.

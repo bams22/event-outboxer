@@ -246,8 +246,9 @@ new OutboxEngineBuilder()
     .dispatcher(DispatcherConfig.defaults())
     .listener(myListener)                       // in addition to LoggingOutboxListener
     .tracer(new OtelOutboxTracer(otel))         // default: NOOP
-    .deferredPropagation(OutboxTracer.Propagation.LINK) // default; CHILD = deferred events stay parent-child
-    .linkThreshold(Duration.ofMinutes(1))       // default 1m; runAt further ahead = linked root consumer span
+    .tracePolicy(new TracePolicy(TracePolicy.Mode.AUTO, Duration.ofMinutes(1)))
+    .tracePolicyOverrides(Map.of(
+        "SEND_EMAIL", new TracePolicy(TracePolicy.Mode.LINK, Duration.ZERO)))
     .clock(clock)                               // default: Clock.system()
     .admin(outboxAdmin)                         // required for retention
     .retention(RetentionConfig.builder()
