@@ -106,10 +106,11 @@ fleet often heals them on retry; a truly poisoned payload ends up
 `DefaultOutboxEventPublisher` implements the `OutboxEventPublisher`
 API: transaction-policy check (`NoTransactionPolicy.FAIL | IGNORE`) →
 serialize → PRODUCER span + trace context capture → `EventStore.save`
-→ `onEventPublished` → after-commit poller wake. Dedup-keyed publishes
-(`PublishOptions.dedupKey`, [ADR-0037](../adr/0037-claim-time-dedup-coalescing.md))
-take the same path — the insert is unconditional; coalescing happens
-at the claim, and `HandlerDispatcher` fires `onEventCoalesced` for
+→ `onEventPublished` → after-commit poller wake. The publisher copies
+`PublishOptions.coalescingKey()` to `PendingEvent.dedupKey()` and always
+inserts a new row. Coalescing happens at claim time
+([ADR-0037](../adr/0037-claim-time-dedup-coalescing.md)).
+`HandlerDispatcher` fires `onEventCoalesced` for
 every duplicate the claim swept on behalf of the event it dispatches,
 before the handler runs, and hands the swept carriers to the consumer
 span (`coalesced_count` + span links).

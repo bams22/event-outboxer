@@ -47,7 +47,9 @@ final class BenchPayloads {
                 .toList();
     }
 
-    /** The handler for {@code type}, reporting into {@code ledger}. */
+    /**
+     * The handler for {@code type}, reporting into {@code ledger}.
+     */
     static EventHandler<?> handler(EventType<?> type, Ledger ledger, Scenario scenario) {
         if (type.payloadType() == BenchPayloadProto.class) {
             @SuppressWarnings("unchecked")
@@ -72,14 +74,14 @@ final class BenchPayloads {
     }
 
     /**
-     * Publishes {@code event} as the payload shape of {@code type}, under the event's dedup key
+     * Publishes {@code event} as the payload shape of {@code type}, with its coalescing key
      * when it has one.
      */
     static void publish(OutboxEventPublisher publisher, EventType<?> type, BenchmarkEvent event) {
         PublishOptions options =
                 event.dedupKey() == null
                         ? PublishOptions.defaults()
-                        : PublishOptions.builder().dedupKey(event.dedupKey()).build();
+                        : PublishOptions.builder().coalescingKey(event.dedupKey()).build();
         if (type.payloadType() == BenchPayloadProto.class) {
             @SuppressWarnings("unchecked")
             EventType<BenchPayloadProto> proto = (EventType<BenchPayloadProto>) type;

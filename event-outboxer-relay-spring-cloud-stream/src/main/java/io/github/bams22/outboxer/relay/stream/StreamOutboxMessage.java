@@ -32,8 +32,8 @@ import org.jspecify.annotations.Nullable;
  *     {@code byte[]} / {@code SerializedPayload} wire form
  * @param contentType MIME type override for the wire payload; {@code null} to use the encoder's
  *     content type (or the configured default for pre-encoded payloads)
- * @param options per-call outbox tuning ({@code runAt}, {@code dedupKey}, ...); {@code null} for
- *     defaults
+ * @param options per-call settings such as {@code runAt} and {@code coalescingKey}, or {@code
+ *     null} for defaults
  */
 @Builder
 public record StreamOutboxMessage(

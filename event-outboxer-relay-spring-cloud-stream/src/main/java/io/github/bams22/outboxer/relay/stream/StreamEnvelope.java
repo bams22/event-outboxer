@@ -39,7 +39,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param binding Spring Cloud Stream binding name the message is delivered to
  * @param key optional message key (for example an aggregate id); becomes the configured key header
- *     and, with per-key ordering enabled, part of the handler's lock key
+ *     and, with {@code serializePerKey} enabled, part of the handler's lock key
  * @param headers broker message headers, copied verbatim onto the outgoing message; never {@code
  *     null} (normalized to an empty map)
  * @param contentType MIME type of the wire payload, set as the outgoing {@code contentType} header
@@ -91,7 +91,9 @@ public record StreamEnvelope(
         }
     }
 
-    /** Value equality; the binary lane compares array contents, not identity. */
+    /**
+     * Value equality; the binary lane compares array contents, not identity.
+     */
     @Override
     public boolean equals(@Nullable Object obj) {
         return obj instanceof StreamEnvelope other
@@ -109,7 +111,9 @@ public record StreamEnvelope(
                 binding, key, headers, contentType, textPayload, Arrays.hashCode(binaryPayload));
     }
 
-    /** Never dumps payload or header content — lane and sizes only (log hygiene). */
+    /**
+     * Never dumps payload or header content — lane and sizes only (log hygiene).
+     */
     @Override
     public String toString() {
         return "StreamEnvelope[binding="

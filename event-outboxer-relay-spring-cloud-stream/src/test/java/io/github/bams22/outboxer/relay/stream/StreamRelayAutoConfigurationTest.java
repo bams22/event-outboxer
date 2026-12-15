@@ -151,7 +151,7 @@ class StreamRelayAutoConfigurationTest {
     }
 
     @Test
-    void perKeyOrderingPropertyReachesTheHandler() {
+    void removedPerKeyOrderingPropertyDoesNotEnableSerialization() {
         withCollaborators()
                 .withPropertyValues("event-outboxer.relay.stream.per-key-ordering=true")
                 .run(
@@ -159,7 +159,7 @@ class StreamRelayAutoConfigurationTest {
                                 assertThat(
                                                 ctx.getBean(StreamRelayEventHandler.class)
                                                         .extractLockKey(envelope()))
-                                        .isEqualTo("outboxer-stream-relay:b:k"));
+                                        .isNull());
     }
 
     @Test

@@ -14,6 +14,15 @@ All notable changes to this project are documented here. Format follows
   Use `propagation: auto` for the old deferred `link` behaviour or
   `propagation: child` to keep every attempt in the producer trace.
   The threshold keeps its name, `link-threshold`.
+- Renamed the `PublishOptions` record component, accessor and builder method
+  from `dedupKey` to `coalescingKey`. Update callers and recompile. Storage
+  still uses `dedup_key` and requires no migration.
+- Renamed `event-outboxer.relay.stream.per-key-ordering` to
+  `event-outboxer.relay.stream.serialize-per-key`. Spring Boot ignores the old
+  key, so deployments that used `true` must update it to retain mutual exclusion.
+  Replace `perKeyOrdering(Boolean)` with `serializePerKey(boolean)` on the relay
+  builder and use `isSerializePerKey()` and `setSerializePerKey(boolean)` on
+  `StreamRelayProperties`. The default remains `false`.
 - Relay handlers now require `AcknowledgedStreamSender` instead of raw `StreamOperations`.
   Auto-configuration requires explicit acknowledged Kafka bindings or a custom confirming sender.
   See the relay module migration guide. No database migration is required.
@@ -30,9 +39,6 @@ All notable changes to this project are documented here. Format follows
 - Spring Boot stream relay sends default to linked traces. Other events
   keep the one-minute automatic threshold. Explicit modes take priority.
   See [per-event tracing](docs/CONFIGURATION.md#per-event-tracing).
-- Prefer `PublishOptions.coalescingKey` and relay `serializePerKey` / `serialize-per-key`.
-  Previous names remain deprecated aliases. Coalescing discards redundant payloads and is not
-  idempotent publication; per-key serialization is not FIFO ordering.
 
 ### Fixed
 - Claim/coalescing listener callbacks are now inside watchdog registration and dispatch cleanup;

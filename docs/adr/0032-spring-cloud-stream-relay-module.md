@@ -136,15 +136,15 @@ disables the header entirely for setups that rely on the binding's
 `partitionKeyExpression`. Envelope headers are copied first; the
 explicit `contentType` and key headers win on collision.
 
-### 6. Opt-in per-key ordering through ADR-0012 lock keys
+### 6. Opt-in per-key serialization through ADR-0012 lock keys
 
-`event-outboxer.relay.stream.per-key-ordering=true` makes the handler's
+`event-outboxer.relay.stream.serialize-per-key=true` makes the handler's
 `extractLockKey` return `outboxer-stream-relay:<binding>:<key>` (namespaced —
 lock keys are global across event types), serializing handling of
-events that share a (binding, key) pair. Requires a real `EntityLocker`
-(`event-outboxer.lock.type`); default off. This orders the relay's
-sends, which is stronger than batch-local grouping but still subject to
-at-least-once redelivery (ADR-0015) — consumers keep deduplicating.
+events that share a (binding, key) pair. This requires a real
+`EntityLocker` (`event-outboxer.lock.type`) and defaults to off.
+The lock prevents concurrent sends for that pair. Retries can change
+delivery order, and consumers still need to deduplicate (ADR-0015).
 
 ### 7. Active by default, kill switch provided
 
@@ -257,8 +257,8 @@ Revisit if a binder-neutral "await ack" hook appears upstream.
   deserialization.
 - [ADR-0004](0004-per-event-type-worker-isolation.md) — consciously
   traded away for relay events (single shared type, §2).
-- [ADR-0012](0012-extract-lock-key-on-handler.md) — per-key ordering
-  rides on handler lock keys.
+- [ADR-0012](0012-extract-lock-key-on-handler.md) — the handler derives
+  lock keys from the binding and message key.
 - [ADR-0015](0015-at-least-once-semantics.md) — delivery to the broker
   is at-least-once; consumers deduplicate.
 - [ADR-0016](0016-maven-module-structure.md) — amended: 20th module,

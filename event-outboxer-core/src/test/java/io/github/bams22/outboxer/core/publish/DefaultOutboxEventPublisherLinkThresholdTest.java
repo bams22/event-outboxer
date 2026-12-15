@@ -237,7 +237,7 @@ class DefaultOutboxEventPublisherLinkThresholdTest {
                                                 "later-coalesced",
                                                 PublishOptions.builder()
                                                         .runAt(inTwoDays())
-                                                        .dedupKey("k")
+                                                        .coalescingKey("k")
                                                         .build())));
 
         assertThat(store.findById(ids.get(0)).orElseThrow().traceContext())

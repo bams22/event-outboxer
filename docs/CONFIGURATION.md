@@ -1034,10 +1034,10 @@ under the reserved event type `outboxer-stream-relay`.
   binding's `partitionKeyExpression` instead.
 
 - `serialize-per-key` — when `true`, the handler's `extractLockKey`
-  returns `outboxer-stream-relay:<binding>:<key>`, serializing deliveries
-  that share a (binding, key) pair through the configured entity
-  locker (ADR-0012). Requires `event-outboxer.lock.type` to be a real
-  locker; costs throughput. **Default: `false`.**
+  returns `outboxer-stream-relay:<binding>:<key>` for keyed messages.
+  Configure a real locker via `event-outboxer.lock.type` (ADR-0012)
+  to prevent concurrent deliveries for the same pair. This can reduce
+  throughput and does not guarantee FIFO order. **Default: `false`.**
 
 - `default-content-type` — `contentType` stamped on messages whose
   payload was passed pre-encoded (`String`, `byte[]`,
@@ -1637,7 +1637,11 @@ OutboxTracer outboxTracer(OpenTelemetry otel) {
 Kafka sender. Each requires an explicit Kafka binder, `producer.sync=true`, and binding-level
 `producer.configuration.acks=all` (or `1`). Other binders/configurations require an
 `AcknowledgedStreamSender` bean. See [relay migration](modules/event-outboxer-relay-spring-cloud-stream.md#delivery-guarantees-and-migration).
-`serialize-per-key` provides mutual exclusion, not FIFO; `per-key-ordering` remains a deprecated alias.
+
+Rename `event-outboxer.relay.stream.per-key-ordering` to
+`event-outboxer.relay.stream.serialize-per-key` when upgrading. Spring Boot ignores
+the old property. If you previously set it to `true`, leaving it unchanged disables
+per-key locking.
 
 Stale-claim sweeping is worker-local and excludes queued/running claims. Its threshold no longer
 applies to peer workers; orphan recovery handles dead peers. One sweep processes at most

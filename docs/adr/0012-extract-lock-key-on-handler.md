@@ -318,4 +318,7 @@ stored `event_type` string and deserializes into `handler.payloadType()`
 
 ## Amendment — 2026-10-31
 
-Exceptions from extractLockKey are handler failures and go through the configured failure policy immediately. Relay serialization is named serializePerKey; the deprecated perKeyOrdering alias does not imply FIFO.
+Exceptions from `extractLockKey` are handler failures and go through the
+configured failure policy immediately. The relay's `serializePerKey`
+option uses the lock to prevent concurrent sends for the same binding
+and key. Lock acquisition does not guarantee FIFO order.

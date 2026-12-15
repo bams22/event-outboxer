@@ -107,9 +107,9 @@ the *due* duplicates of the keys it picked, before any handler runs.
      1.26 vs 1.57 ms median execution with a 2–3× spread between
      consecutive runs of the same statement. The harness cannot tell
      the shapes apart, and end-to-end throughput is identical.
-  2. *Nothing to split on.* The dedup key is a property of the publish
-     (`PublishOptions.dedupKey`), not of the type, so one batch of one
-     type mixes keyed and keyless rows and the engine cannot know that
+  2. *Nothing to split on.* Each publish can set its own
+     `PublishOptions.coalescingKey`, so one batch of one type can
+     mix keyed and keyless rows and the engine cannot know that
      a type never carries a key. A per-type configuration flag is a
      footgun (a keyed publish into a `dedup: false` type either stops
      coalescing silently or must be rejected by a publisher that has no
@@ -443,4 +443,14 @@ workers, 2 ms of work; all cells pass the freshness invariant):
 
 ## Amendment — 2026-10-31
 
-The preferred public option is coalescingKey; dedupKey remains a deprecated alias and the persisted column name is unchanged. This merges replaceable work and discards redundant payloads, not idempotent publication. Relay scopes user keys by binding using SHA-256 over a length-prefixed tuple; mixed old/new publishers may cause additional runs during rollout.
+The public option `coalescingKey` describes what happens to replaceable
+work. The claim discards redundant payloads. Publication still inserts
+each event. The relay scopes user keys by binding using SHA-256 over a
+length-prefixed tuple. Mixed old and new publishers may cause additional
+runs during rollout.
+
+## Amendment — 2026-12-15
+
+`PublishOptions` and its builder now expose only `coalescingKey` for this
+option. The publisher maps it to `PendingEvent.dedupKey()`. The storage
+model and the PostgreSQL column `dedup_key` remain unchanged.

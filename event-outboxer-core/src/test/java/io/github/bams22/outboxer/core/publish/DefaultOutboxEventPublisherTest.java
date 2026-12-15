@@ -200,7 +200,7 @@ class DefaultOutboxEventPublisherTest {
     }
 
     @Test
-    void dedupKeyPublishAlwaysInsertsItsOwnRow() {
+    void publishWithCoalescingKeyAlwaysInsertsItsOwnRow() {
         InMemoryEventStore store = new InMemoryEventStore();
         AtomicInteger published = new AtomicInteger();
         List<EventCoalescedInfo> coalesced = new ArrayList<>();
@@ -223,7 +223,7 @@ class DefaultOutboxEventPublisherTest {
                                 })
                         .waker(wakes::add)
                         .build();
-        PublishOptions keyed = PublishOptions.builder().dedupKey("order-1").build();
+        PublishOptions keyed = PublishOptions.builder().coalescingKey("order-1").build();
 
         UUID first = publisher.publish(EventType.of("SYNC", String.class), "v1", keyed);
         UUID second = publisher.publish(EventType.of("SYNC", String.class), "v2", keyed);
@@ -248,7 +248,7 @@ class DefaultOutboxEventPublisherTest {
                         .store(store)
                         .serializer(new StringEventSerializer())
                         .build();
-        PublishOptions keyed = PublishOptions.builder().dedupKey("k").build();
+        PublishOptions keyed = PublishOptions.builder().coalescingKey("k").build();
 
         List<UUID> ids =
                 publisher.publishAll(
@@ -298,7 +298,9 @@ class DefaultOutboxEventPublisherTest {
 
     private static final OutboxListener NOOP = new OutboxListener() {};
 
-    /** Distinct-format stub so per-type routing is observable in the stored payloadFormat. */
+    /**
+     * Distinct-format stub so per-type routing is observable in the stored payloadFormat.
+     */
     private static final EventSerializer ALT_SERIALIZER =
             new EventSerializer() {
                 @Override

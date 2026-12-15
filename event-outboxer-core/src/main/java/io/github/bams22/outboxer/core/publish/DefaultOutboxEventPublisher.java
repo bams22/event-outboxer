@@ -349,7 +349,7 @@ public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
                 .priority(priority)
                 .runAt(runAt)
                 .traceContext(traceContext)
-                .dedupKey(options.dedupKey())
+                .dedupKey(options.coalescingKey())
                 .build();
     }
 

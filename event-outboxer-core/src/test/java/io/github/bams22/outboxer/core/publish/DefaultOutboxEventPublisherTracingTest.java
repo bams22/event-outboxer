@@ -110,7 +110,7 @@ class DefaultOutboxEventPublisherTracingTest {
         InMemoryEventStore store = new InMemoryEventStore();
         RecordingOutboxTracer tracer = new RecordingOutboxTracer();
         DefaultOutboxEventPublisher publisher = publisher(store, tracer);
-        PublishOptions keyed = PublishOptions.builder().dedupKey("order-1").build();
+        PublishOptions keyed = PublishOptions.builder().coalescingKey("order-1").build();
 
         UUID first = publisher.publish(EventType.of("SYNC", String.class), "v1", keyed);
         UUID second = publisher.publish(EventType.of("SYNC", String.class), "v2", keyed);
@@ -131,7 +131,7 @@ class DefaultOutboxEventPublisherTracingTest {
     void publishAllCreatesOneSpanPerRequestWithDistinctContexts() {
         InMemoryEventStore store = new InMemoryEventStore();
         RecordingOutboxTracer tracer = new RecordingOutboxTracer();
-        PublishOptions keyed = PublishOptions.builder().dedupKey("k").build();
+        PublishOptions keyed = PublishOptions.builder().coalescingKey("k").build();
 
         List<UUID> ids =
                 publisher(store, tracer)

@@ -28,12 +28,11 @@ import org.jspecify.annotations.Nullable;
  * @param priority explicit priority; defaults to 0
  * @param traceContext W3C traceparent/baggage to attach; normally the publisher captures this from
  *     the current MDC/Observation context, but callers may override it
- * @param dedupKey coalescing key (ADR-0037): duplicates of a {@code (eventType, dedupKey)} are
- *     collapsed when the type is claimed, not when they are published. Every keyed publish inserts
- *     its own row and returns its own id. The next claim of the type keeps one representative among
- *     the due {@code PENDING} rows of the key (highest priority, then oldest {@code runAt}) and
- *     sweeps the others; a swept row never reaches a handler, and {@code
- *     OutboxListener.onEventCoalesced} reports it together with the representative's id. The
+ * @param coalescingKey groups replaceable work by event type and key at claim time (ADR-0037).
+ *     Every keyed publish inserts its own row and returns its own id. The next claim of the type
+ *     keeps one representative among the due {@code PENDING} rows of the key (highest priority,
+ *     then oldest {@code runAt}) and sweeps the others. A swept row never reaches a handler.
+ *     {@code OutboxListener.onEventCoalesced} reports it with the representative's id. The
  *     representative's handler starts only after every swept publish has committed, so it sees
  *     those transactions' changes. Only due {@code PENDING} rows take part: a publish while the
  *     key's event is {@code PROCESSING} yields a fresh row that runs afterwards with fresh data, a
@@ -48,53 +47,26 @@ public record PublishOptions(
         @Nullable Instant runAt,
         @Nullable Short priority,
         @Nullable Map<String, String> traceContext,
-        @Nullable String dedupKey) {
+        @Nullable String coalescingKey) {
 
     public PublishOptions {
         traceContext =
                 traceContext == null ? null : Collections.unmodifiableMap(Map.copyOf(traceContext));
-        if (dedupKey != null) {
-            if (dedupKey.isBlank()) {
-                throw new IllegalArgumentException("dedupKey must not be blank when set");
+        if (coalescingKey != null) {
+            if (coalescingKey.isBlank()) {
+                throw new IllegalArgumentException("coalescingKey must not be blank when set");
             }
-            if (dedupKey.length() > 256) {
+            if (coalescingKey.length() > 256) {
                 throw new IllegalArgumentException(
-                        "dedupKey must be at most 256 characters, got " + dedupKey.length());
+                        "coalescingKey must be at most 256 characters, got "
+                                + coalescingKey.length());
             }
         }
     }
 
     /**
-     * Preferred name: this key coalesces replaceable work; it does not deduplicate publication.
+     * Returns options with all fields set to their defaults.
      */
-    public @Nullable String coalescingKey() {
-        return dedupKey;
-    }
-
-    /**
-     * Compatibility alias for {@link #coalescingKey()}.
-     */
-    @Deprecated
-    public @Nullable String dedupKey() {
-        return dedupKey;
-    }
-
-    public static class PublishOptionsBuilder {
-        public PublishOptionsBuilder coalescingKey(@Nullable String key) {
-            this.dedupKey = key;
-            return this;
-        }
-
-        /**
-         * Compatibility alias; use {@link #coalescingKey(String)}.
-         */
-        @Deprecated
-        public PublishOptionsBuilder dedupKey(@Nullable String key) {
-            return coalescingKey(key);
-        }
-    }
-
-    /** Canonical empty instance — all defaults. */
     public static PublishOptions defaults() {
         return new PublishOptions(null, null, null, null);
     }

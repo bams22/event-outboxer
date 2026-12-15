@@ -36,9 +36,9 @@ import org.springframework.messaging.support.MessageBuilder;
  * <p>Delivery is idempotent only in the at-least-once sense (ADR-0015): a crash between {@code
  * send} and finalize redelivers the message — consumers must deduplicate.
  *
- * <p>With {@code serializePerKey} enabled, {@link #extractLockKey} serializes handling of events
- * that share a (binding, key) pair through the configured {@code EntityLocker} (ADR-0012) —
- * mutual exclusion, not FIFO ordering, which requires {@code event-outboxer.lock.type} to be set to a real locker.
+ * <p>With {@code serializePerKey} enabled, {@link #extractLockKey} groups deliveries by binding
+ * and key. Configure a real {@code EntityLocker} via {@code event-outboxer.lock.type} to prevent
+ * concurrent deliveries for the same pair (ADR-0012). FIFO order is not guaranteed.
  *
  * <p><b>Construction.</b> {@code StreamRelayEventHandler.builder()} — see the constructor for
  * required collaborators and defaults.
@@ -53,39 +53,23 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
 
     public static final String EVENT_ID_HEADER = "outboxer_eventId";
 
-    public static class StreamRelayEventHandlerBuilder {
-        public StreamRelayEventHandlerBuilder serializePerKey(boolean enabled) {
-            this.perKeyOrdering = enabled;
-            return this;
-        }
-
-        /**
-         * Compatibility alias. Mutual exclusion does not guarantee FIFO order.
-         */
-        @Deprecated
-        public StreamRelayEventHandlerBuilder perKeyOrdering(Boolean enabled) {
-            this.perKeyOrdering = enabled;
-            return this;
-        }
-    }
-
     private static final String LOCK_KEY_PREFIX = "outboxer-stream-relay:";
 
     private final AcknowledgedStreamSender acknowledgedSender;
     private final @Nullable String messageKeyHeader;
-    private final boolean perKeyOrdering;
+    private final boolean serializePerKey;
 
     /**
-     * Builder-backed constructor; parameter names are the builder's method names. Required: {@code
-     * acknowledgedSender} (the {@code StreamBridge}). Defaults: {@code messageKeyHeader} — {@link
-     * #DEFAULT_MESSAGE_KEY_HEADER}, blank disables the key header entirely (rely on the binding's
-     * {@code partitionKeyExpression} instead); {@code perKeyOrdering} — {@code false}.
+     * The builder requires an {@code acknowledgedSender}. The {@code messageKeyHeader} defaults
+     * to {@link #DEFAULT_MESSAGE_KEY_HEADER}. Leave it blank to disable the key header and rely
+     * on the binding's {@code partitionKeyExpression}. The {@code serializePerKey} flag defaults
+     * to {@code false}.
      */
     @Builder
     private StreamRelayEventHandler(
             AcknowledgedStreamSender acknowledgedSender,
             @Nullable String messageKeyHeader,
-            @Nullable Boolean perKeyOrdering) {
+            boolean serializePerKey) {
         this.acknowledgedSender =
                 Objects.requireNonNull(
                         acknowledgedSender,
@@ -94,7 +78,7 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
                 messageKeyHeader == null
                         ? DEFAULT_MESSAGE_KEY_HEADER
                         : messageKeyHeader.isBlank() ? null : messageKeyHeader;
-        this.perKeyOrdering = perKeyOrdering != null && perKeyOrdering;
+        this.serializePerKey = serializePerKey;
     }
 
     @Override
@@ -127,7 +111,7 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
 
     @Override
     public @Nullable String extractLockKey(StreamEnvelope envelope) {
-        return perKeyOrdering && envelope.key() != null
+        return serializePerKey && envelope.key() != null
                 ? LOCK_KEY_PREFIX + envelope.binding() + ":" + envelope.key()
                 : null;
     }

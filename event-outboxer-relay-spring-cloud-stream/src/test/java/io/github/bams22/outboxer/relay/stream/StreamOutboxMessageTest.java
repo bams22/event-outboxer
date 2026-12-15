@@ -73,7 +73,7 @@ class StreamOutboxMessageTest {
 
     @Test
     void carriesPublishOptions() {
-        PublishOptions options = PublishOptions.builder().dedupKey("dk").build();
+        PublishOptions options = PublishOptions.builder().coalescingKey("dk").build();
         StreamOutboxMessage message =
                 StreamOutboxMessage.builder()
                         .binding("b")

@@ -178,12 +178,12 @@ class StreamRelayEventHandlerTest {
     }
 
     @Test
-    void lockKeyIsNamespacedWhenOrderingEnabled() {
+    void lockKeyIsNamespacedWhenSerializationEnabled() {
         StreamRelayEventHandler handler =
                 StreamRelayEventHandler.builder()
                         .acknowledgedSender(
                                 (binding, message) -> streamOperations.send(binding, message))
-                        .perKeyOrdering(true)
+                        .serializePerKey(true)
                         .build();
 
         assertThat(handler.extractLockKey(envelope().build()))

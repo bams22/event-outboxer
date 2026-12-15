@@ -44,26 +44,10 @@ public class StreamRelayProperties {
 
     /**
      * Serialize relay deliveries that share a (binding, key) pair through the configured entity
-     * locker (ADR-0012). Requires {@code event-outboxer.lock.type} to be a real locker; costs
-     * throughput.
+     * locker (ADR-0012). Requires a real locker in {@code event-outboxer.lock.type}. This prevents
+     * concurrent delivery for the pair without guaranteeing FIFO order.
      */
     private boolean serializePerKey = false;
-
-    /**
-     * Compatibility alias. This setting provides mutual exclusion, not FIFO ordering.
-     */
-    @Deprecated
-    public boolean isPerKeyOrdering() {
-        return serializePerKey;
-    }
-
-    /**
-     * Compatibility alias for serialize-per-key.
-     */
-    @Deprecated
-    public void setPerKeyOrdering(boolean enabled) {
-        serializePerKey = enabled;
-    }
 
     /**
      * Content type stamped on messages whose payload was passed pre-encoded ({@code String}, {@code

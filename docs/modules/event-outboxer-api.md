@@ -47,9 +47,9 @@ nullness checkers work out of the box.
   `NoTransactionException`; `IGNORE` writes anyway — tests only).
 - **`PublishOptions`** (record + builder) — optional per-call tuning:
   `runAt` (delay), `priority`, `traceContext` (explicit override),
-  `dedupKey`. A `dedupKey` gives *work coalescing*: every publish
-  inserts and returns its own id, and the claim collapses the due
-  `PENDING` duplicates of a `(eventType, dedupKey)` into one handler
+  `coalescingKey`. Set `coalescingKey` to combine replaceable work.
+  Each publish inserts a row and returns its own id. The claim collapses
+  due `PENDING` rows with the same `(eventType, coalescingKey)` into one handler
   run — the swept events are reported through
   `OutboxListener.onEventCoalesced`
   ([ADR-0037](../adr/0037-claim-time-dedup-coalescing.md)). A publish

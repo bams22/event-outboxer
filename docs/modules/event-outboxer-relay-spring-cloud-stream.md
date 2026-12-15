@@ -121,14 +121,19 @@ See the [Spring Kafka binder producer contract](https://docs.spring.io/spring-cl
 
 **Migration:** replace `StreamRelayEventHandler.builder().streamOperations(...)` with
 `.acknowledgedSender(...)`. Applications using auto-configuration must supply the configuration
-above or a confirming sender bean. The legacy `per-key-ordering` property and
-`perKeyOrdering(...)` builder method remain deprecated aliases for `serialize-per-key` and
-`serializePerKey(...)`. These provide mutual exclusion, never FIFO order across retries.
+above or a confirming sender bean.
 
-`PublishOptions.coalescingKey(...)` is the preferred name for the deprecated `dedupKey(...)`.
-Use it only for replaceable work whose handler reads current state; payloads of swept events
-are discarded. It is not an idempotency key for publication. The relay scopes this key by
-binding using a SHA-256 digest of a length-prefixed tuple; identical user keys on different
+Rename `event-outboxer.relay.stream.per-key-ordering` to
+`event-outboxer.relay.stream.serialize-per-key`. Spring Boot ignores the old property,
+leaving per-key locking off by default. In Java, use `serializePerKey(boolean)` in place
+of `perKeyOrdering(Boolean)`. If you passed `null`, omit the call or pass `false`.
+Set the flag to `true` and configure an entity locker to prevent concurrent deliveries
+for a given binding and key. Retries can still change delivery order.
+
+Replace `PublishOptions.builder().dedupKey(key)` with `PublishOptions.builder().coalescingKey(key)`.
+Use it only for replaceable work whose handler reads current state. Every publish inserts
+a row, and the claim discards the payloads of swept events. The relay scopes the key by
+binding using a SHA-256 digest of a length-prefixed tuple. Identical user keys on different
 outputs cannot coalesce. During a rolling upgrade old unscoped keys and new scoped keys may
 produce additional runs, which remain covered by the at-least-once contract.
 
@@ -205,6 +210,6 @@ StreamOutboxPublisher relay = DefaultStreamOutboxPublisher.builder()
 
 ## Related
 
-- [ADR-0032](../adr/0032-spring-cloud-stream-relay-module.md) — the full design: envelope schema contract, single event type, key header, ordering.
+- [ADR-0032](../adr/0032-spring-cloud-stream-relay-module.md) — envelope schema contract, single event type, key header and per-key locking.
 - [ADR-0001](../adr/0001-local-embedded-outbox-scope.md) — scope: this is a packaged handler, not a cross-service bridge.
 - [CONFIGURATION.md §`event-outboxer.relay.stream.*`](../CONFIGURATION.md#event-outboxerrelaystream) — property reference.
