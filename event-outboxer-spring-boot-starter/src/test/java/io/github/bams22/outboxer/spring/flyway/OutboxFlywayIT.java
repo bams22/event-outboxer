@@ -16,6 +16,8 @@ import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.EventOutcome;
 import io.github.bams22.outboxer.domain.EventType;
 import io.github.bams22.outboxer.lock.postgres.lease.PgLeaseEntityLocker;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.DisplayName;
@@ -27,7 +29,7 @@ import org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfigurati
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -44,9 +46,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
         classes = OutboxFlywayIT.TestApp.class,
         properties = {
             "event-outboxer.storage.type=postgres",
-            "event-outboxer.lock.type=postgres-lease",
-            "event-outboxer.maintenance.shutdown-timeout=2s"
+            "event-outboxer.lock.type=postgres-lease"
         })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @Testcontainers
 class OutboxFlywayIT {
 
@@ -69,13 +71,12 @@ class OutboxFlywayIT {
 
     @Test
     @DisplayName("every shipped lane is applied through the outbox's own history table")
-    void outboxSchemaMigrated() {
-        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-
-        assertThat(tables(jdbc, "event_outboxer"))
+    void outboxSchemaMigrated() throws SQLException {
+        assertThat(tables(dataSource, "event_outboxer"))
                 .contains("events", "workers", "event_archive", "entity_locks");
-        assertThat(versions(jdbc, "event_outboxer"))
-                .containsExactly("001", "002", "003", "004", "005", "006", "007", "008", "009");
+        assertThat(versions(dataSource, "event_outboxer"))
+                .containsExactly(
+                        "001", "002", "003", "004", "005", "006", "007", "008", "009", "010");
         assertThat(context.getBean(OutboxFlywayMigrationInitializer.class)).isNotNull();
         // The lease probe is @DependsOnDatabaseInitialization: it only passed because the
         // detector ordered it after the outbox migrations.
@@ -85,32 +86,46 @@ class OutboxFlywayIT {
     @Test
     @DisplayName(
             "the application's Flyway instance sees only db/migration, despite V001 on both sides")
-    void applicationInstanceUntouched() {
-        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-
-        assertThat(tables(jdbc, "public")).contains("orders").doesNotContain("events", "workers");
-        assertThat(versions(jdbc, "public")).containsExactly("001");
-        assertThat(
-                        jdbc.queryForList(
-                                "SELECT description FROM public.flyway_schema_history",
-                                String.class))
+    void applicationInstanceUntouched() throws SQLException {
+        assertThat(tables(dataSource, "public"))
+                .contains("orders")
+                .doesNotContain("events", "workers");
+        assertThat(versions(dataSource, "public")).containsExactly("001");
+        assertThat(strings(dataSource, "SELECT description FROM public.flyway_schema_history"))
                 .containsExactly("app orders");
     }
 
-    static List<String> tables(JdbcTemplate jdbc, String schema) {
-        return jdbc.queryForList(
+    static List<String> tables(DataSource dataSource, String schema) throws SQLException {
+        return strings(
+                dataSource,
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
-                String.class,
                 schema);
     }
 
-    static List<String> versions(JdbcTemplate jdbc, String schema) {
-        return jdbc.queryForList(
+    static List<String> versions(DataSource dataSource, String schema) throws SQLException {
+        return strings(
+                dataSource,
                 "SELECT version FROM "
                         + schema
                         + ".flyway_schema_history WHERE version IS NOT NULL ORDER BY"
-                        + " installed_rank",
-                String.class);
+                        + " installed_rank");
+    }
+
+    static List<String> strings(DataSource dataSource, String sql, String... parameters)
+            throws SQLException {
+        List<String> values = new ArrayList<>();
+        try (var connection = dataSource.getConnection();
+                var statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setString(i + 1, parameters[i]);
+            }
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    values.add(rows.getString(1));
+                }
+            }
+        }
+        return values;
     }
 
     @SpringBootConfiguration

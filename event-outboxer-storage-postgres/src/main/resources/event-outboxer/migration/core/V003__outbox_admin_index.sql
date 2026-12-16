@@ -9,6 +9,6 @@
 -- auto-wired by the starter from event-outboxer.storage.schema (default:
 -- event_outboxer).
 
-CREATE INDEX idx_events_disabled_created_at
+CREATE INDEX IF NOT EXISTS idx_events_disabled_created_at
     ON ${eventOutboxerSchema}.events (created_at, id)
     WHERE status = 'DISABLED';

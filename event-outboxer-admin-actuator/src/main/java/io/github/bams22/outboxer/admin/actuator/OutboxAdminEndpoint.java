@@ -17,6 +17,7 @@ import io.github.bams22.outboxer.spi.AdminCursor;
 import io.github.bams22.outboxer.spi.ArchiveCursor;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
+import io.github.bams22.outboxer.spi.OutboxDiagnostics;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -27,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.actuate.endpoint.annotation.DeleteOperation;
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.actuate.endpoint.annotation.ReadOperation;
@@ -43,6 +45,7 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
  *
  * <pre>
  * GET    /actuator/outboxadmin?status=DISABLED&amp;eventType=X&amp;limit=50&amp;cursor=...
+ * GET    /actuator/outboxadmin/pending-types
  * GET    /actuator/outboxadmin/{id}
  * POST   /actuator/outboxadmin/{id}            {"action": "reenable"} | {"action": "replay"}
  * POST   /actuator/outboxadmin                 {"eventType": "X", "limit": 100}   (reenable-all)
@@ -57,10 +60,17 @@ public class OutboxAdminEndpoint {
 
     private final OutboxAdmin admin;
     private final EventStore store;
+    private OutboxDiagnostics diagnostics;
 
     public OutboxAdminEndpoint(OutboxAdmin admin, EventStore store) {
         this.admin = Objects.requireNonNull(admin, "admin must not be null");
         this.store = Objects.requireNonNull(store, "store must not be null");
+        this.diagnostics = () -> OutboxDiagnostics.pendingTypes(store.metricsSnapshot(), null);
+    }
+
+    @Autowired(required = false)
+    void diagnostics(OutboxDiagnostics diagnostics) {
+        this.diagnostics = diagnostics;
     }
 
     /**
@@ -94,6 +104,9 @@ public class OutboxAdminEndpoint {
     /** Single event by id: the active table first, then the archive. */
     @ReadOperation
     public @Nullable Map<String, @Nullable Object> event(@Selector String id) {
+        if ("pending-types".equals(id)) {
+            return Map.of("types", diagnostics.pendingTypes());
+        }
         UUID uuid = UUID.fromString(id);
         Optional<Event> active = store.findById(uuid);
         if (active.isPresent()) {

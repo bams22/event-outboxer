@@ -58,6 +58,11 @@ import org.springframework.core.annotation.Order;
         havingValue = "true",
         matchIfMissing = true)
 @EnableConfigurationProperties(OutboxProperties.class)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class MicrometerTracingAutoConfiguration {
 
     /**

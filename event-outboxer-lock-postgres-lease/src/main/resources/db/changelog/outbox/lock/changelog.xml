@@ -32,11 +32,14 @@
          still overrides this via Liquibase parameters when present. -->
     <property name="eventOutboxerSchema" value="event_outboxer" dbms="postgresql"/>
 
+    <!-- Accept the original 0.10.0 SQL checksums as well as the idempotent variants. -->
     <changeSet id="outbox-lock-005-entity-locks" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:9398c5d1bc7c386efdb0047fa4730543</validCheckSum>
+        <validCheckSum>9:aa47e750fd89b1e56d6bb4f99a26f53d</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/lock/V005__outbox_entity_locks.sql"
             relativeToChangelogFile="false"
-            splitStatements="true"
+            splitStatements="false"
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>

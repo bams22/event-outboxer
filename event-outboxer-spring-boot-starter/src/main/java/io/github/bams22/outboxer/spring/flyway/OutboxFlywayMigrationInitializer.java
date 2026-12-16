@@ -11,11 +11,10 @@ package io.github.bams22.outboxer.spring.flyway;
 
 import java.sql.SQLException;
 import java.util.Objects;
+import lombok.extern.slf4j.Slf4j;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.output.MigrateResult;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.core.Ordered;
 
@@ -34,10 +33,8 @@ import org.springframework.core.Ordered;
  * no schema history table}); that refusal — and, as a fallback, a {@code relation already exists}
  * SQL error — is rethrown with the baseline recipe instead of the raw message.
  */
+@Slf4j
 public class OutboxFlywayMigrationInitializer implements InitializingBean, Ordered {
-
-    private static final Logger log =
-            LoggerFactory.getLogger(OutboxFlywayMigrationInitializer.class);
 
     /** PostgreSQL {@code duplicate_table} / {@code duplicate_object}. */
     private static final String DUPLICATE_TABLE = "42P07";

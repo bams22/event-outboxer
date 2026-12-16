@@ -22,8 +22,7 @@ import io.lettuce.core.api.sync.RedisCommands;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * {@link MetricsSnapshotCache} backed by Redis / KeyDB. One cache key per deployment; every pod
@@ -75,9 +74,8 @@ import org.slf4j.LoggerFactory;
  * {@code RedisClient}) are created, configured and closed by the caller — usually the Spring Boot
  * starter.
  */
+@Slf4j
 public final class LettuceMetricsSnapshotCache implements MetricsSnapshotCache {
-
-    private static final Logger log = LoggerFactory.getLogger(LettuceMetricsSnapshotCache.class);
 
     /**
      * Default key prefix — aligns with the other Redis adapters in the project.

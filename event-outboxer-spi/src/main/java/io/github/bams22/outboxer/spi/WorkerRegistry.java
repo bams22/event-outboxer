@@ -32,6 +32,36 @@ import java.util.Optional;
 public interface WorkerRegistry {
 
     /**
+     * Run coordinated recovery when this registry and the event store share a storage boundary.
+     * Implementations must verify that the two adapters actually own the same tables. Empty
+     * selects the portable find/reclaim/remove flow, including for third-party adapters.
+     *
+     * @param store event store used by this engine
+     * @param deadThreshold minimum heartbeat age and minimum claim age for an absent owner
+     * @param limit maximum number of dead workers and, separately, missing-owner claims per pass
+     * @return counts from a completed pass, or empty if this pairing is unsupported
+     */
+    default Optional<Recovery> recoverOrphans(EventStore store, Duration deadThreshold, int limit) {
+        return Optional.empty();
+    }
+
+    /**
+     * Results of one coordinated recovery pass.
+     *
+     * @param deadWorkers expired or gracefully stopped workers removed in this pass
+     * @param reclaimed claims returned to pending for those workers
+     * @param missingOwners aged claims returned to pending because their owners were already absent
+     */
+    record Recovery(List<WorkerId> deadWorkers, int reclaimed, int missingOwners) {
+        public Recovery {
+            deadWorkers = List.copyOf(deadWorkers);
+            if (reclaimed < 0 || missingOwners < 0) {
+                throw new IllegalArgumentException("negative recovery count");
+            }
+        }
+    }
+
+    /**
      * Register a new worker. Called once at engine startup. If a row with the same {@code WorkerId}
      * already exists (for example because the previous JVM crashed without deregistering), the
      * adapter must overwrite it and reset the heartbeat to the current clock.

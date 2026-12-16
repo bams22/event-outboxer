@@ -11,6 +11,7 @@ package io.github.bams22.outboxer.testkit;
 
 import static io.github.bams22.outboxer.testkit.assertions.EventAssertions.assertThatStore;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.handle.EventHandler;
@@ -20,12 +21,54 @@ import io.github.bams22.outboxer.api.track.TrackedState;
 import io.github.bams22.outboxer.core.config.EventTypeConfig;
 import io.github.bams22.outboxer.domain.EventStatus;
 import io.github.bams22.outboxer.domain.EventType;
+import io.github.bams22.outboxer.domain.exception.InvariantViolationException;
+import io.github.bams22.outboxer.serializer.jackson.JacksonEventSerializer;
+import io.github.bams22.outboxer.serializer.jackson.JacksonObjectMapperFactory;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class OutboxTestContextSmokeTest {
+
+    @Test
+    void conflictingWriterForTheSameFormatFailsBeforePublishing() {
+        JacksonEventSerializer reader =
+                new JacksonEventSerializer(JacksonObjectMapperFactory.defaults());
+        JacksonEventSerializer writer =
+                new JacksonEventSerializer(JacksonObjectMapperFactory.defaults());
+
+        assertThatThrownBy(
+                        () ->
+                                OutboxTestContext.builder()
+                                        .eventSerializer(reader)
+                                        .writeSerializerOverride("ORDER", writer)
+                                        .build())
+                .isInstanceOf(InvariantViolationException.class)
+                .hasMessageContaining("jackson-json");
+    }
+
+    @Test
+    void oneSerializerCanBeReusedAcrossWriterOverrides() {
+        JacksonEventSerializer serializer =
+                new JacksonEventSerializer(JacksonObjectMapperFactory.defaults());
+        OutboxTestContext context =
+                OutboxTestContext.builder()
+                        .eventSerializer(serializer)
+                        .writeSerializerOverride("ORDER", serializer)
+                        .handler(stringHandler("ORDER", (ctx, order) -> EventOutcome.success()))
+                        .build();
+
+        UUID id =
+                context.publisher()
+                        .publish(
+                                EventType.of("ORDER", OrderCreated.class),
+                                new OrderCreated("ord-1", 1));
+        context.manualEngine().tick();
+
+        assertThatStore(context.eventStore()).hasNoEvent(id);
+        assertThat(context.recording().processed()).hasSize(1);
+    }
 
     @Test
     void publishTickProcesses() {

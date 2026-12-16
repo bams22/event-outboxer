@@ -26,9 +26,15 @@ is three lines instead of a polling loop.
 | `OutboxTestContext` (+ builder) | one-stop fixture: in-memory store/registry/locker, Jackson serializer, `SettableClock`, publisher, `tracker()`, `ManualEngine`, `RecordingOutboxListener` pre-attached |
 | `ManualEngine` | synchronous driver: `tick()` claims + dispatches **on the calling thread**; `tick(type, batchSize)`, `tickHeartbeat()`, `tickOrphanRecovery()`, `tickWatchdog()` |
 | `SettableClock` | thread-safe mutable `Clock`: `advance(Duration)`, `set(Instant)`; statics `atSystemNow()`, `atEpoch()` |
-| `RecordingOutboxListener` | captures all 25 `OutboxListener` callbacks into lists: `processed()`, `retryScheduled()`, `disabled()`, `stuckReclaimed()`, … plus `clear()` |
+| `RecordingOutboxListener` | captures `OutboxListener` callbacks in lists including `processed()`, `retryScheduled()`, `disabled()`, `stuckReclaimed()`, … plus `clear()` |
 | `OutboxExtension` | JUnit 5 extension injecting a fresh default `OutboxTestContext` per test |
 | `EventAssertions` / `EventStoreAssert` | AssertJ entry point `assertThatStore(store)`: `hasEvent(id).withStatus(…).withAttempts(…)`, `hasNoEvent(id)`, `hasTotalPending(n)`, … |
+
+Use [`EventAssertions.assertPayloadCompatible`](../TESTING.md#verify-payloads-from-previous-releases)
+to read a fixture from an older deployment with the current handler's
+payload type. Supply the original format id, stored text or bytes and
+assertions for the fields required by the handler. This check does
+not execute application code in `handle`.
 
 Context defaults are test-tuned: `no-transaction-policy=IGNORE`,
 `WorkerId("test-worker")`, small poll intervals, `handlerPoolSize 1`,
@@ -43,8 +49,8 @@ over the context's store. The testkit has no archive, so a processed
 event reads `ABSENT` and `await` returns `Completed` with
 `archived() == null`. With `ManualEngine` the tick is synchronous and
 `state(id)` is enough; `await` earns its keep when an engine runs on
-its own threads — there is deliberately no `awaitProcessed` helper,
-the tracker is that helper.
+its own threads. A coalesced event or one deleted by a failure policy
+can also return `Completed`. Assert the business effect separately.
 
 ## When to use it
 

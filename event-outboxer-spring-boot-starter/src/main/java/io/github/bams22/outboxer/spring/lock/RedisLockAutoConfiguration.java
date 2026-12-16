@@ -21,13 +21,13 @@ import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import java.util.function.ToLongFunction;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
@@ -47,13 +47,17 @@ import org.springframework.context.annotation.Configuration;
  * StatefulRedisPubSubConnection} bean — the starter opens one next to its command connection — and
  * logs which mode it runs in; without one it polls.
  */
+@Slf4j
 @AutoConfiguration(after = RedisConnectionAutoConfiguration.class)
 @ConditionalOnClass(RedisEntityLocker.class)
 @Conditional(OnRedisLockCondition.class)
 @EnableConfigurationProperties(OutboxProperties.class)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisLockAutoConfiguration {
-
-    private static final Logger log = LoggerFactory.getLogger(RedisLockAutoConfiguration.class);
 
     @Bean
     @ConditionalOnMissingBean(EntityLocker.class)

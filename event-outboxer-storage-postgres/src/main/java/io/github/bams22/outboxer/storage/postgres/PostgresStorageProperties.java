@@ -25,7 +25,7 @@ import lombok.Builder;
  *     multiple outboxes share a schema.
  * @param archiveEnabled when {@code true}, {@code markProcessed} copies the row to {@code
  *     event_archive} before deleting from {@code events}. The archive migrations {@code
- *     V002}/{@code V007}/{@code V008} must have been applied — the archiving statement names their
+ *     V002}/{@code V007}/{@code V008}/{@code V010} must have been applied — the archiving statement names their
  *     columns.
  * @param metricsCacheTtl TTL of the in-memory cache for {@link
  *     io.github.bams22.outboxer.spi.EventStore#metricsSnapshot()}; short so dashboards stay fresh

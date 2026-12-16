@@ -21,6 +21,7 @@ but on the **application port**, guarded by a configurable
 
 | Verb + path | Purpose |
 |---|---|
+| `GET /pending-types` | [Pending types](../OBSERVABILITY.md#pending-event-types) with counts, earliest run time, delay and local poller coverage |
 | `GET /events?status=DISABLED&type=X&limit=50&cursor=…` | list events (keyset pagination, newest first) |
 | `GET /events/{id}` | one event — active store, then archive; 404 when absent |
 | `POST /events/{id}/reenable` | re-enable one `DISABLED` event (fresh attempts budget); 409 when the row exists but is not `DISABLED` |

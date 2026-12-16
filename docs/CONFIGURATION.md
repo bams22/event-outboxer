@@ -257,7 +257,10 @@ table. A shorter interval only shortens the waiter's reaction time —
 the engine still picks the event up on its own poll cadence. With
 `event-outboxer.storage.archive-enabled=true` a finished event reads
 `ARCHIVED` and `await` returns the archive row; without it, `ABSENT` /
-`Completed(archived = null)`.
+`Completed(archived = null)`. Completion describes the disappearance of an
+active row. Coalescing can remove an id even before the representative
+starts, and a failure policy can delete an event. Check application
+state for confirmation of the business operation.
 
 ### `event-outboxer.publish-only`
 
@@ -315,6 +318,10 @@ Storage adapter settings.
   not when its statement ran.
 
 ### `event-outboxer.flyway.*`
+
+Before upgrading an existing Flyway installation from 0.10.0, run
+the [one-time history update](STORAGE.md#upgrading-flyway-history-from-0100).
+The starter keeps Flyway validation enabled.
 
 The starter-managed Flyway instance that applies the library's own
 schema migrations (ADR-0028). Active when `flyway-core` (+
@@ -683,25 +690,10 @@ event is
 and that is the pickup latency you should expect for the tail of a
 burst, whatever the poll intervals say.
 
-**Stale-claim sweeps of events that never started.** A queued dispatch
-is not in flight: the watchdog only sees handlers that have started,
-so a row waiting in the queue is protected by nothing but the
-stale-claim sweeper, which returns any `PROCESSING` row older than
-[`maintenance.stale-claim-threshold`](#event-outboxermaintenance)
-(default 2 × the largest `handler-max-runtime`, i.e. 10 min) to
-`PENDING` with `attempts + 1`. The sweep does not remove the event
-from the local queue, and the dispatcher does not re-check the claim
-before invoking the handler — the handler runs, and only its finalize
-is rejected by the version check (ADR-0014). The result is a second,
-wasted execution of an event that was never late. Keep
-
-```
-(handler-pool-size + handler-queue-capacity) / handler-pool-size × t_handler
-    <  stale-claim-threshold
-```
-
-with margin. The defaults hold for a 10-second handler (5.7 min < 10
-min) and break for a 30-second one (17 min).
+**Queued claims.** The registry protects queued and running work from
+the local stale-claim sweep. The dispatcher checks ownership before
+calling user code. Deep queues still increase pickup latency and keep
+work on a single replica, even if a peer is idle.
 
 **Refilling in bulk.** By default (`claim-min-free: 1`) the poller
 tops the executor up as soon as a single slot frees, so under sustained
@@ -711,8 +703,7 @@ claim per handler completion, only with more rows hoarded. Set
 until that many slots are free and refills them with one claim.
 `handler-pool-size: 3`, `handler-queue-capacity: 30`, `claim-min-free:
 30`, `claim-batch-size: 30` claims once per 30 events instead of once
-per event; the worst-case wait and the stale-claim bound above are
-unchanged, so size the queue by those first and the threshold second.
+per event. Size the queue against the acceptable wait for the last item.
 Keep `claim-min-free <= handler-queue-capacity` on a platform executor
 (the starter warns otherwise) — above that the threads idle while the
 poller waits.
@@ -814,29 +805,20 @@ Maintenance-process parameters.
   (`interrupted=false` on the callback). Size it above the worst-case
   unwind of an interrupt-honouring handler so the alert means "this
   thread is never coming back", not "it is still tidying up".
-- `reclaim-batch-size` — maximum number of dead workers processed per
-  orphan-recovery pass.
-- `shutdown-timeout` — maximum wait for in-flight handlers during
-  graceful shutdown. Events still claimed after the drain (queued or
-  interrupted) are released back to `PENDING` before the worker
-  deregisters. See
-  [docs/ARCHITECTURE.md §SmartLifecycle phases](ARCHITECTURE.md#3-smartlifecycle-phases)
-  for the drain sequence.
-- `stale-claim-threshold` — age of a `PROCESSING` claim before the
-  stale-claim sweeper returns it to `PENDING` (last line of defence
-  for rows invisible to the watchdog and orphan recovery). Default:
-  derived as 2 × the largest per-type `handler-max-runtime` of the
-  types *this instance polls*. A publish-only instance (ADR-0029)
-  polls none and therefore runs **no sweeper** unless this property is
-  set explicitly (before 2026-09-04 it derived zero and reset every
-  in-flight claim of the fleet on each sweep). An explicit value must
-  exceed every `handler-max-runtime` — validated at startup.
-  Heterogeneous fleets (a rolling deploy raising
-  `handler-max-runtime`) should set it explicitly with headroom.
-  Dispatches waiting in a handler queue are claims too and are not
-  watched by the watchdog — a deep queue behind slow handlers can push
-  them past this threshold; see
-  [Sizing the handler queue](#sizing-the-handler-queue).
+- `reclaim-batch-size` — maximum number of expired workers per pass.
+  PostgreSQL also checks up to this many aged claims with missing
+  owners, even if no heartbeat expired. The minimum age for this
+  separate check is `dead-threshold`, measured from `claimed_at`.
+- `shutdown-timeout` — wait budget for handler drain. Storage cleanup
+  has a separate budget of the same length. This is a per-phase limit.
+  Configure JDBC connection-acquisition and socket timeouts as well.
+  A restart is refused while previous cleanup, polling or maintenance
+  is still in progress. See [shutdown](STORAGE.md#shutdown-release).
+- `stale-claim-threshold` — minimum age of a local abandoned claim.
+  The default is twice the longest handler runtime this instance polls.
+  A configured value must exceed every local handler runtime. A
+  publish-only node has no implicit threshold. The sweep excludes
+  queued and running claims and never applies this timeout to peers.
 - `stale-claim-sweep-interval` — cadence of the sweeper (default 5m).
 
 Note on `handler-max-runtime` semantics: since the in-flight bracket

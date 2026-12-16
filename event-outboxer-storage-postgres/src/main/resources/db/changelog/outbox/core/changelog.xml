@@ -30,16 +30,21 @@
          still overrides this via Liquibase parameters when present. -->
     <property name="eventOutboxerSchema" value="event_outboxer" dbms="postgresql"/>
 
+    <!-- Accept the original 0.10.0 SQL checksums as well as the idempotent variants. -->
     <changeSet id="outbox-core-001" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:09fce85a0d6f2a19cb31a6118b20a2f9</validCheckSum>
+        <validCheckSum>9:3a7e2a2c10ccabed80015e629d4fb9bf</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/core/V001__outbox_core.sql"
             relativeToChangelogFile="false"
-            splitStatements="true"
+            splitStatements="false"
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>
 
     <changeSet id="outbox-core-003-admin-index" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:2f88a0bc25fbf63cdd70f84de05402de</validCheckSum>
+        <validCheckSum>9:550a78018d0821cf0ffbb91a2ab699fd</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/core/V003__outbox_admin_index.sql"
             relativeToChangelogFile="false"
@@ -49,6 +54,8 @@
     </changeSet>
 
     <changeSet id="outbox-core-004-dedup-key" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:c43e74dbeec1cc70da9ec9b04895465d</validCheckSum>
+        <validCheckSum>9:5670be5dc1ead512c25d669ceddce7e0</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/core/V004__outbox_dedup_key.sql"
             relativeToChangelogFile="false"
@@ -58,10 +65,12 @@
     </changeSet>
 
     <changeSet id="outbox-core-006-payload-format" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:f9603b55ca4f1e7ceeaa758c62ff48a7</validCheckSum>
+        <validCheckSum>9:fae7155295feff36b619cc5f65bebd23</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/core/V006__outbox_payload_format.sql"
             relativeToChangelogFile="false"
-            splitStatements="true"
+            splitStatements="false"
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>

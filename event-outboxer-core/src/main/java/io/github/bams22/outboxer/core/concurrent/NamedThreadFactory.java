@@ -11,16 +11,14 @@ package io.github.bams22.outboxer.core.concurrent;
 
 import java.util.Objects;
 import java.util.concurrent.ThreadFactory;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * {@link ThreadFactory} producing daemon threads with a stable {@code prefix-N} name so that
  * pollers, handler pools and maintenance tasks are distinguishable in thread dumps.
  */
+@Slf4j
 public final class NamedThreadFactory implements ThreadFactory {
-
-    private static final Logger log = LoggerFactory.getLogger(NamedThreadFactory.class);
 
     private final ThreadFactory delegate;
 

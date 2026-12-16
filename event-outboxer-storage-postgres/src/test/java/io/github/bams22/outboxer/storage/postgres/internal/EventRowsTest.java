@@ -64,10 +64,10 @@ class EventRowsTest {
         assertThat(columnsOf(EventRows.EVENT_COLUMNS)).as("every events column").hasSize(17);
         assertThat(columnsOf(EventRows.ARCHIVE_COPY_COLUMNS))
                 .as("the part of an events row the archive keeps")
-                .hasSize(13);
+                .hasSize(14);
         assertThat(columnsOf(EventRows.ARCHIVE_COLUMNS))
                 .as("every event_archive column")
-                .hasSize(15);
+                .hasSize(16);
     }
 
     @Test

@@ -26,7 +26,10 @@ makes backends swappable and independently testable.
 | Port | Implemented by | Purpose |
 |---|---|---|
 | `EventStore` | [postgres](event-outboxer-storage-postgres.md), [inmemory](event-outboxer-storage-inmemory.md) | save, claim (+ dedup coalescing), finalize, release, reclaim, sweep, metrics snapshot |
-| `WorkerRegistry` | postgres, inmemory | register / heartbeat / findDead / removeDead — the crashed-worker detection substrate ([ADR-0005](../adr/0005-workers-heartbeat-table.md)) |
+| `EventFinalizer` | `EventStore`, group commit | guarded writes for success, retry and disable |
+| `LocalClaimRecovery` | postgres | optional two-phase local sweep for stores with blocking I/O |
+| `WorkerRegistry` | postgres, inmemory | registration, heartbeats and optional coordinated orphan recovery ([ADR-0005](../adr/0005-workers-heartbeat-table.md)) |
+| `OutboxDiagnostics` | engine | [pending types and local poller coverage](../OBSERVABILITY.md#pending-event-types) |
 | `EntityLocker` (+ `LockHandle`) | [postgres-lease](event-outboxer-lock-postgres-lease.md), [postgres-advisory](event-outboxer-lock-postgres-advisory.md), [redis](event-outboxer-lock-redis.md), inmemory, `EntityLocker.NOOP` | distributed business-key lock for `extractLockKey` ([ADR-0012](../adr/0012-extract-lock-key-on-handler.md)) |
 | `EventSerializer` | [jackson](event-outboxer-serializer-jackson.md), [protobuf](event-outboxer-serializer-protobuf.md), custom | payload ↔ `SerializedPayload`; `format()` id persisted per event ([ADR-0025](../adr/0025-binary-capable-serializer-spi-and-payload-format.md)) |
 | `EventSerializerRegistry` | final class (not implementable) | routes deserialization by the stored `payload_format`; validates format ids at startup |
@@ -61,10 +64,10 @@ These are stated in the port javadoc and verified by the contract tests:
 4. **Dedup coalescing** ([ADR-0037](../adr/0037-claim-time-dedup-coalescing.md)):
    `save` and `saveAll` insert keyed events unconditionally; `claim`
    collapses the due `PENDING` duplicates of a `(eventType, dedupKey)`
-   — one representative (the best by claim order) is returned, the
-   others are removed (archived first when archiving is on) and listed
-   in `ClaimedEvent.coalesced()` with their ids and stored trace
-   contexts. Only committed rows may be swept, and the sweep must
+   within a batch. Return one representative (the best by claim order).
+   Remove duplicates up to the sweep limit, archive them when enabled
+   and list each once in `ClaimedEvent.coalesced()` with its id and
+   trace context. Leave any excess pending for a later batch. Only committed rows may be swept, and the sweep must
    precede the handler; rows with a future `runAt` are never swept.
 5. **Locking:** "busy" is `Optional.empty()`, never an exception;
    `LockHandle.close()` is idempotent and declared without `throws`.
@@ -75,6 +78,23 @@ These are stated in the port javadoc and verified by the contract tests:
    `StorageException` / `LockException` hierarchy from
    [`event-outboxer-api`](event-outboxer-api.md).
 8. **Thread safety** is required of every port implementation.
+
+## Recovery for custom stores
+
+Implement `EventStore.sweepStaleOwned` to requeue only aged claims owned
+by the calling worker and absent from its protected set. This operation
+holds the local registration lock. For blocking stores, supply
+`localClaimRecovery()` instead. Select bounded candidates first, then
+recheck id, owner, version, status and age at update time. The engine
+protects queued and running work between these calls. A store inheriting
+both defaults gets a startup warning and no local sweep.
+
+If the worker and event tables share a transaction, implement
+`WorkerRegistry.recoverOrphans` to coordinate heartbeat validation,
+worker removal and claim recovery. An empty optional selects the
+portable `findDead` / `reclaimOrphans` / `removeDead` sequence. See
+[PostgreSQL recovery](../adr/0005-workers-heartbeat-table.md) for dealing
+with claims that become visible after worker removal.
 
 ## The contract test kit
 

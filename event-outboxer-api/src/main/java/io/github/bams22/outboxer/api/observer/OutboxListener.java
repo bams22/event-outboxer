@@ -9,6 +9,8 @@
  */
 package io.github.bams22.outboxer.api.observer;
 
+import java.time.Duration;
+
 /**
  * Observability event bus for the outbox engine. Implementations may be used to publish metrics
  * (the {@code event-outboxer-metrics-micrometer} module ships a Micrometer-backed implementation),
@@ -247,6 +249,17 @@ public interface OutboxListener {
      */
     default void onMaintenanceRunCompleted(MaintenanceRunInfo info) {
         // no-op
+    }
+
+    /**
+     * Report a maintenance run including its elapsed time. The default forwards to existing
+     * listeners that only consume the verdict.
+     *
+     * @param info maintenance outcome
+     * @param elapsed duration measured with a monotonic clock
+     */
+    default void onMaintenanceRunCompleted(MaintenanceRunInfo info, Duration elapsed) {
+        onMaintenanceRunCompleted(info);
     }
 
     // ==================== Storage ====================

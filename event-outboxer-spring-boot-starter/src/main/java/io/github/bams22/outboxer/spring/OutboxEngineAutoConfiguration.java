@@ -12,7 +12,6 @@ package io.github.bams22.outboxer.spring;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.FailureHandler;
-import io.github.bams22.outboxer.api.observer.EventPublishedInfo;
 import io.github.bams22.outboxer.api.observer.OutboxListener;
 import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.api.track.OutboxEventTracker;
@@ -23,6 +22,7 @@ import io.github.bams22.outboxer.core.config.UnknownHandlerPolicy;
 import io.github.bams22.outboxer.core.dispatch.DispatcherConfig;
 import io.github.bams22.outboxer.core.engine.OutboxEngine;
 import io.github.bams22.outboxer.core.engine.OutboxEngineBuilder;
+import io.github.bams22.outboxer.core.listener.OutboxListenerRegistry;
 import io.github.bams22.outboxer.core.polling.PollStrategy;
 import io.github.bams22.outboxer.core.polling.PollerWakeHub;
 import io.github.bams22.outboxer.core.publish.DefaultOutboxEventPublisher;
@@ -55,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -63,6 +64,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.task.TaskDecorator;
 import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
 import org.springframework.util.ClassUtils;
@@ -74,6 +76,7 @@ import org.springframework.util.ClassUtils;
  * auto-configuration on purpose (ADR-0020): a durable store is the point of the library; tests
  * import {@code OutboxInMemoryTestConfiguration} explicitly.
  */
+@Slf4j
 @AutoConfiguration(
         after = {
             PostgresStorageAutoConfiguration.class,
@@ -92,9 +95,6 @@ import org.springframework.util.ClassUtils;
         havingValue = "true",
         matchIfMissing = true)
 public class OutboxEngineAutoConfiguration {
-
-    private static final org.slf4j.Logger log =
-            org.slf4j.LoggerFactory.getLogger(OutboxEngineAutoConfiguration.class);
 
     @Bean
     @ConditionalOnMissingBean
@@ -141,9 +141,13 @@ public class OutboxEngineAutoConfiguration {
                 properties.getSerializer().getWriteFormatPerType());
     }
 
+    /**
+     * Build the default clients independently of the engine and its handlers. The public Spring
+     * ports may be overridden, including by beans that delegate to the engine's default clients.
+     */
     @Bean
-    @ConditionalOnMissingBean(OutboxEventPublisher.class)
-    public OutboxEventPublisher outboxEventPublisher(
+    @Lazy
+    DefaultPublisher outboxDefaultPublisher(
             EventStore store,
             OutboxSerializers serializers,
             Clock clock,
@@ -152,36 +156,30 @@ public class OutboxEngineAutoConfiguration {
             PollerWakeHub wakeHub,
             ObjectProvider<OutboxTracer> tracerProvider,
             List<OutboxListener> listeners) {
-        NoTransactionPolicy policy =
-                mapNoTxPolicy(properties.getPublisher().getNoTransactionPolicy());
-        // Publisher fires listener callbacks directly; the engine's ListenerRegistry will subsume
-        // these when the engine starts — for now, aggregate all application-registered listeners.
-        OutboxListener fanout = new FanOutListener(listeners);
         TracePolicies tracing = TracePolicies.from(properties.getEventTypes());
-        return DefaultOutboxEventPublisher.builder()
-                .store(store)
-                .serializer(serializers.write())
-                .writeSerializerOverrides(serializers.writePerType())
-                .clock(clock)
-                .transactionContext(txContext)
-                .noTransactionPolicy(policy)
-                .listener(fanout)
-                .waker(wakeHub)
-                .tracer(resolveTracer(tracerProvider))
-                .tracePolicy(tracing.defaults())
-                .tracePolicyOverrides(tracing.overrides())
-                .build();
+        OutboxListenerRegistry listenerRegistry = new OutboxListenerRegistry(listeners);
+        OutboxEventPublisher publisher =
+                DefaultOutboxEventPublisher.builder()
+                        .store(store)
+                        .serializer(serializers.write())
+                        .writeSerializerOverrides(serializers.writePerType())
+                        .clock(clock)
+                        .transactionContext(txContext)
+                        .noTransactionPolicy(
+                                mapNoTxPolicy(properties.getPublisher().getNoTransactionPolicy()))
+                        .listener(listenerRegistry)
+                        .waker(wakeHub)
+                        .tracer(resolveTracer(tracerProvider))
+                        .tracePolicy(tracing.defaults())
+                        .tracePolicyOverrides(tracing.overrides())
+                        .build();
+
+        return new DefaultPublisher(publisher, tracing, listenerRegistry);
     }
 
-    /**
-     * Tracking port (ADR-0038). Built independently of the engine bean, like the publisher: a
-     * stateless database reader that exists on publish-only instances and before the engine starts.
-     * The archive is consulted through the {@code OutboxAdmin} bean only with {@code
-     * event-outboxer.storage.archive-enabled=true}: with the archive off its table may not exist.
-     */
     @Bean
-    @ConditionalOnMissingBean(OutboxEventTracker.class)
-    public OutboxEventTracker outboxEventTracker(
+    @Lazy
+    DefaultTracker outboxDefaultTracker(
             EventStore store,
             ObjectProvider<OutboxAdmin> adminProvider,
             TransactionContext txContext,
@@ -191,19 +189,66 @@ public class OutboxEngineAutoConfiguration {
             throw new InvariantViolationException(
                     "event-outboxer.tracker.poll-interval must be positive, got " + pollInterval);
         }
-        return DefaultOutboxEventTracker.builder()
-                .store(store)
-                .admin(
-                        properties.getStorage().isArchiveEnabled()
-                                ? adminProvider.getIfAvailable()
-                                : null)
-                .transactionContext(txContext)
-                .pollInterval(pollInterval)
-                .build();
+        OutboxEventTracker tracker =
+                DefaultOutboxEventTracker.builder()
+                        .store(store)
+                        .admin(
+                                properties.getStorage().isArchiveEnabled()
+                                        ? adminProvider.getIfAvailable()
+                                        : null)
+                        .transactionContext(txContext)
+                        .pollInterval(pollInterval)
+                        .build();
+        return new DefaultTracker(tracker);
     }
 
-    @Bean
-    @ConditionalOnMissingBean
+    /**
+     * Compatibility entry point for direct calls to the 0.10 factory.
+     *
+     * @deprecated Inject the publisher bean.
+     */
+    @Deprecated(since = "0.11.0")
+    public OutboxEventPublisher outboxEventPublisher(
+            EventStore store,
+            OutboxSerializers serializers,
+            Clock clock,
+            TransactionContext txContext,
+            OutboxProperties properties,
+            PollerWakeHub wakeHub,
+            ObjectProvider<OutboxTracer> tracerProvider,
+            List<OutboxListener> listeners) {
+        return outboxDefaultPublisher(
+                        store,
+                        serializers,
+                        clock,
+                        txContext,
+                        properties,
+                        wakeHub,
+                        tracerProvider,
+                        listeners)
+                .client();
+    }
+
+    /**
+     * Compatibility entry point for direct calls to the 0.10 factory.
+     *
+     * @deprecated Inject the tracker bean.
+     */
+    @Deprecated(since = "0.11.0")
+    public OutboxEventTracker outboxEventTracker(
+            EventStore store,
+            ObjectProvider<OutboxAdmin> adminProvider,
+            TransactionContext txContext,
+            OutboxProperties properties) {
+        return outboxDefaultTracker(store, adminProvider, txContext, properties).client();
+    }
+
+    /**
+     * Compatibility entry point for direct calls to the 0.10 factory.
+     *
+     * @deprecated Inject the engine bean or use {@link OutboxEngineBuilder}.
+     */
+    @Deprecated(since = "0.11.0")
     public OutboxEngine outboxEngine(
             EventStore store,
             WorkerRegistry registry,
@@ -223,8 +268,73 @@ public class OutboxEngineAutoConfiguration {
             ObjectProvider<TaskDecorator> taskDecoratorProvider,
             ObjectProvider<OutboxTracer> tracerProvider,
             List<OutboxListener> listeners) {
+        var publisher =
+                outboxDefaultPublisher(
+                        store,
+                        serializers,
+                        clock,
+                        txContext,
+                        properties,
+                        wakeHub,
+                        tracerProvider,
+                        listeners);
+        var tracker = outboxDefaultTracker(store, adminProvider, txContext, properties);
+        return configuredEngine(
+                store,
+                registry,
+                locker,
+                serializers,
+                clock,
+                publisher,
+                tracker,
+                workerId,
+                properties,
+                wakeHub,
+                adminProvider,
+                qualifiedDataSourceProvider,
+                dataSourceProvider,
+                handlerProvider,
+                beanFactory,
+                pollStrategyProvider,
+                taskDecoratorProvider,
+                tracerProvider);
+    }
 
-        TracePolicies tracing = TracePolicies.from(properties.getEventTypes());
+    @Bean("outboxEventPublisher")
+    @ConditionalOnMissingBean(OutboxEventPublisher.class)
+    OutboxEventPublisher configuredPublisher(DefaultPublisher publisher) {
+        return publisher.client();
+    }
+
+    @Bean("outboxEventTracker")
+    @ConditionalOnMissingBean(OutboxEventTracker.class)
+    OutboxEventTracker configuredTracker(DefaultTracker tracker) {
+        return tracker.client();
+    }
+
+    @Bean("outboxEngine")
+    @ConditionalOnMissingBean
+    OutboxEngine configuredEngine(
+            EventStore store,
+            WorkerRegistry registry,
+            EntityLocker locker,
+            OutboxSerializers serializers,
+            Clock clock,
+            DefaultPublisher publisher,
+            DefaultTracker tracker,
+            WorkerId workerId,
+            OutboxProperties properties,
+            PollerWakeHub wakeHub,
+            ObjectProvider<OutboxAdmin> adminProvider,
+            @OutboxDataSource ObjectProvider<DataSource> qualifiedDataSourceProvider,
+            ObjectProvider<DataSource> dataSourceProvider,
+            ObjectProvider<EventHandler<?>> handlerProvider,
+            ListableBeanFactory beanFactory,
+            ObjectProvider<PollStrategy> pollStrategyProvider,
+            ObjectProvider<TaskDecorator> taskDecoratorProvider,
+            ObjectProvider<OutboxTracer> tracerProvider) {
+
+        TracePolicies tracing = publisher.tracing();
         OutboxEngineBuilder builder =
                 new OutboxEngineBuilder()
                         .eventStore(store)
@@ -235,9 +345,9 @@ public class OutboxEngineAutoConfiguration {
                         .writeSerializerOverrides(serializers.writePerType())
                         .entityLocker(locker)
                         .clock(clock)
-                        .transactionContext(txContext)
-                        .noTransactionPolicy(
-                                mapNoTxPolicy(properties.getPublisher().getNoTransactionPolicy()))
+                        .publisher(publisher.client())
+                        .tracker(tracker.client())
+                        .listenerRegistry(publisher.listeners())
                         .workerIdSupplier(() -> workerId)
                         .wakeHub(wakeHub)
                         .tracer(resolveTracer(tracerProvider))
@@ -247,7 +357,6 @@ public class OutboxEngineAutoConfiguration {
                         .retention(mapRetention(properties.getRetention()))
                         .dispatcher(mapDispatcher(properties.getDispatcher()));
         adminProvider.ifAvailable(builder::admin);
-        builder.archiveEnabled(properties.getStorage().isArchiveEnabled());
 
         // Thin merge (CONFIGURATION.md §Per-type override): user defaults overlay the library
         // defaults, and each per-type override overlays the resolved defaults field by field —
@@ -285,11 +394,6 @@ public class OutboxEngineAutoConfiguration {
         warnIfRefillThresholdIdlesThreads(properties, resolvedDefaults, handlers);
         wireFailureHandlers(builder, properties, beanFactory);
         pollStrategyProvider.ifAvailable(builder::pollStrategy);
-        for (OutboxListener l : listeners) {
-            builder.listener(l);
-        }
-        // Starter handles logging via application SLF4J config; avoid double-logging.
-        builder.includeLoggingListener(false);
 
         // Wire handler executor factory per outbox.handler-executor.type. A user-provided
         // @Bean TaskDecorator wins; otherwise fall back to Spring's ContextPropagatingTaskDecorator
@@ -585,24 +689,15 @@ public class OutboxEngineAutoConfiguration {
     }
 
     /**
-     * Simple fan-out to avoid constructing the core's ListenerRegistry here.
+     * @param client default publishing port
+     * @param tracing resolved event-type trace policies for the publisher and dispatcher
+     * @param listeners registry shared with the engine
      */
-    private static final class FanOutListener implements OutboxListener {
-        private final List<OutboxListener> delegates;
+    record DefaultPublisher(
+            OutboxEventPublisher client, TracePolicies tracing, OutboxListenerRegistry listeners) {}
 
-        FanOutListener(List<OutboxListener> delegates) {
-            this.delegates = List.copyOf(delegates);
-        }
-
-        @Override
-        public void onEventPublished(EventPublishedInfo info) {
-            for (OutboxListener l : delegates) {
-                try {
-                    l.onEventPublished(info);
-                } catch (RuntimeException _) {
-                    // isolation: one broken listener must not poison a publish
-                }
-            }
-        }
-    }
+    /**
+     * @param client default tracking port
+     */
+    record DefaultTracker(OutboxEventTracker client) {}
 }

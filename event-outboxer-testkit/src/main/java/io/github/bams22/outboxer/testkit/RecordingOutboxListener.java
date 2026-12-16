@@ -40,6 +40,7 @@ import io.github.bams22.outboxer.api.observer.UnknownEventTypeInfo;
 import io.github.bams22.outboxer.api.observer.WorkerDeregisteredInfo;
 import io.github.bams22.outboxer.api.observer.WorkerGracefulStopInfo;
 import io.github.bams22.outboxer.api.observer.WorkerRegisteredInfo;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -284,6 +285,11 @@ public final class RecordingOutboxListener implements OutboxListener {
     @Override
     public void onRetentionPurged(RetentionPurgedInfo info) {
         retentionPurged.add(info);
+    }
+
+    @Override
+    public void onMaintenanceRunCompleted(MaintenanceRunInfo info, Duration elapsed) {
+        onMaintenanceRunCompleted(info);
     }
 
     @Override

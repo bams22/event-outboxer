@@ -41,7 +41,9 @@ class BenchmarkCrashIT {
         assertThat(report.chaos())
                 .extracting(ChaosEvent::kind)
                 .containsExactly(ChaosEvent.Kind.WORKER_KILLED, ChaosEvent.Kind.WORKER_SPAWNED);
-        assertThat(report.chaos().get(0).workerIds()).hasSize(2);
+        assertThat(report.chaos().getFirst().workerIds()).hasSize(2);
+        assertThat(report.chaos().getFirst().progress()).isBetween(120L, 599L);
+        assertThat(report.chaos().getLast().workerIds()).hasSize(2);
         assertThat(report.processing().drained()).isTrue();
         assertThat(report.invariants().lost()).isZero();
         assertThat(report.invariants().unexplainedDuplicates()).isZero();

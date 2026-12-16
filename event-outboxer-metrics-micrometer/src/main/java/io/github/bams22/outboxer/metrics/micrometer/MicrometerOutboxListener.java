@@ -232,7 +232,7 @@ public final class MicrometerOutboxListener implements OutboxListener {
      * acquisitions and its histogram shows which share needed the bounded wait; {@code busy}
      * records the whole spent {@code lockWait} budget.
      */
-    private void recordLockWait(String eventType, String outcome, java.time.Duration waited) {
+    private void recordLockWait(String eventType, String outcome, Duration waited) {
         registry.timer(metric("lock.wait_time"), "event_type", eventType, "outcome", outcome)
                 .record(waited.toNanos(), TimeUnit.NANOSECONDS);
     }
@@ -271,6 +271,9 @@ public final class MicrometerOutboxListener implements OutboxListener {
     @Override
     public void onOrphansReclaimed(OrphansReclaimedInfo info) {
         registry.counter(metric("orphans.reclaimed")).increment(info.eventCount());
+        if (info.deadWorkers().isEmpty()) {
+            registry.counter(metric("orphans.missing_owner")).increment(info.eventCount());
+        }
     }
 
     @Override
@@ -301,6 +304,18 @@ public final class MicrometerOutboxListener implements OutboxListener {
             registry.counter(metric("retention.purged"), "kind", "disabled")
                     .increment(info.disabledPurged());
         }
+    }
+
+    @Override
+    public void onMaintenanceRunCompleted(MaintenanceRunInfo info, Duration elapsed) {
+        onMaintenanceRunCompleted(info);
+        registry.timer(
+                        metric("maintenance.duration"),
+                        "task",
+                        info.task(),
+                        "result",
+                        tagValue(info.result()))
+                .record(elapsed);
     }
 
     @Override

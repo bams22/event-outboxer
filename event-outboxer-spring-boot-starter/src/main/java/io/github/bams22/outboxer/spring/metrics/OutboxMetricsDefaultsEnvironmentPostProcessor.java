@@ -54,7 +54,8 @@ public class OutboxMetricsDefaultsEnvironmentPostProcessor
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment env, SpringApplication application) {
-        if (!env.getProperty(ENABLED_PROPERTY, Boolean.class, true)) {
+        if (!"true".equalsIgnoreCase(env.getProperty("event-outboxer.enabled", "true"))
+                || !env.getProperty(ENABLED_PROPERTY, Boolean.class, true)) {
             return;
         }
         ClassPathResource resource = new ClassPathResource(RESOURCE);

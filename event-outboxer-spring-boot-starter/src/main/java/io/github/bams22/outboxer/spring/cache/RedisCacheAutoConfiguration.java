@@ -43,6 +43,11 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass(LettuceMetricsSnapshotCache.class)
 @ConditionalOnProperty(prefix = "event-outboxer.cache", name = "type", havingValue = "redis")
 @EnableConfigurationProperties(OutboxProperties.class)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisCacheAutoConfiguration {
 
     @Bean

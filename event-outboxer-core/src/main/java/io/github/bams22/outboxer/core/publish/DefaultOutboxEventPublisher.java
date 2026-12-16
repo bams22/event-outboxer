@@ -42,9 +42,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Default {@link OutboxEventPublisher} implementation. Holds no per-call state — a single instance
@@ -73,9 +72,8 @@ import org.slf4j.LoggerFactory;
  * passes every collaborator explicitly (and keeps its own {@code NoTransactionPolicy.IGNORE}
  * default); the builder defaults exist for standalone and test use.
  */
+@Slf4j
 public final class DefaultOutboxEventPublisher implements OutboxEventPublisher {
-
-    private static final Logger log = LoggerFactory.getLogger(DefaultOutboxEventPublisher.class);
 
     private final EventStore store;
     private final EventSerializer serializer;

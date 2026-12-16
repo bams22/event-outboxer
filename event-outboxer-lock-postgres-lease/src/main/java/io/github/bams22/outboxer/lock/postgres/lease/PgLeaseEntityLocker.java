@@ -23,9 +23,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * {@link EntityLocker} backed by a lease row in the {@code entity_locks} table (ADR-0022).
@@ -80,9 +79,8 @@ import org.slf4j.LoggerFactory;
  * {@code lockTtl >= handlerMaxRuntime} (default 2x); the margin also absorbs JVM-clock (watchdog)
  * vs DB-clock (lease) divergence.
  */
+@Slf4j
 public final class PgLeaseEntityLocker implements EntityLocker {
-
-    private static final Logger log = LoggerFactory.getLogger(PgLeaseEntityLocker.class);
 
     /** Default schema name, aligned with the storage adapter and the classpath migrations. */
     public static final String DEFAULT_SCHEMA = "event_outboxer";

@@ -17,9 +17,8 @@ import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
 import java.time.Instant;
 import java.util.Objects;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Periodic task that writes a fresh heartbeat for the current worker in the {@code
@@ -28,16 +27,14 @@ import org.slf4j.LoggerFactory;
  *
  * <p>If the heartbeat reports that the worker row no longer exists — a peer's orphan recovery
  * reaped it during a long GC pause or database outage exceeding the dead threshold — the task
- * re-registers the worker immediately. Without that, a reaped-but-alive worker keeps claiming
- * events with no registry row, and a later crash would leave those events invisible to orphan
- * recovery forever.
+ * re-registers the worker immediately while the engine is active. This restores peer
+ * visibility and prevents missing-owner recovery from reclaiming its older work.
  *
  * <p>Failures fire {@code onHeartbeatFailed} and then propagate — the {@link MaintenanceScheduler}
  * wrapper catches them, reports the run as failed, and keeps the schedule alive.
  */
+@Slf4j
 public final class HeartbeatTask implements Runnable {
-
-    private static final Logger log = LoggerFactory.getLogger(HeartbeatTask.class);
 
     private final WorkerRegistry registry;
     private final WorkerInfo workerInfo;
@@ -45,6 +42,11 @@ public final class HeartbeatTask implements Runnable {
     private final OutboxListener listener;
 
     private volatile @Nullable Instant lastSuccessAt;
+    private volatile boolean registrationEnabled = true;
+
+    void allowRegistration(boolean enabled) {
+        registrationEnabled = enabled;
+    }
 
     public HeartbeatTask(
             WorkerRegistry registry, WorkerInfo workerInfo, Clock clock, OutboxListener listener) {
@@ -59,6 +61,7 @@ public final class HeartbeatTask implements Runnable {
         try {
             boolean updated = registry.heartbeat(workerInfo.id(), clock.now());
             if (!updated) {
+                if (!registrationEnabled) return;
                 log.warn(
                         "heartbeat row not found for worker {} (reaped by peer orphan recovery?) — "
                                 + "re-registering",

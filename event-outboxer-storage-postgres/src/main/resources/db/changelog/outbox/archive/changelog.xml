@@ -20,7 +20,10 @@
 
     <property name="eventOutboxerSchema" value="event_outboxer" dbms="postgresql"/>
 
+    <!-- Accept the original 0.10.0 SQL checksums as well as the idempotent variants. -->
     <changeSet id="outbox-archive-001" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:a375d4f1ea3f6270de3e936f18f7e2de</validCheckSum>
+        <validCheckSum>9:dea5772de73516aa79e6dfa701c2520d</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/archive/V002__outbox_archive.sql"
             relativeToChangelogFile="false"
@@ -30,15 +33,19 @@
     </changeSet>
 
     <changeSet id="outbox-archive-007-payload-format" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:eb09923716fa5258d800c6384a3e8b83</validCheckSum>
+        <validCheckSum>9:454603f1752fdbc16f8270c4946f693b</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/archive/V007__outbox_archive_payload_format.sql"
             relativeToChangelogFile="false"
-            splitStatements="true"
+            splitStatements="false"
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>
 
     <changeSet id="outbox-archive-008-dedup-key" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:82e72fec16346fa72593e85e0592745f</validCheckSum>
+        <validCheckSum>9:44559cc8e470dbffd7b90b7a4f73d752</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/archive/V008__outbox_archive_dedup_key.sql"
             relativeToChangelogFile="false"
@@ -48,8 +55,19 @@
     </changeSet>
 
     <changeSet id="outbox-archive-009-replay-index" author="event-outboxer" dbms="postgresql">
+        <validCheckSum>8:da744f9d8e21f486fd1a6d9931dd4813</validCheckSum>
+        <validCheckSum>9:006e349f40c53e8213d42f6580b3b1f3</validCheckSum>
         <sqlFile
             path="event-outboxer/migration/archive/V009__outbox_archive_replay_index.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
+
+    <changeSet id="outbox-archive-010-version" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/archive/V010__outbox_archive_version.sql"
             relativeToChangelogFile="false"
             splitStatements="true"
             stripComments="false"

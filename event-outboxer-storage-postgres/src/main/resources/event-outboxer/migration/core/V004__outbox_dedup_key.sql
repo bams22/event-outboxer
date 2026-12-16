@@ -11,8 +11,8 @@
 --
 -- Schema name comes from the ${eventOutboxerSchema} Flyway placeholder.
 
-ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN dedup_key VARCHAR(256);
+ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN IF NOT EXISTS dedup_key VARCHAR(256);
 
-CREATE INDEX ix_events_pending_dedup_key
+CREATE INDEX IF NOT EXISTS ix_events_pending_dedup_key
     ON ${eventOutboxerSchema}.events (event_type, dedup_key)
     WHERE status = 'PENDING' AND dedup_key IS NOT NULL;

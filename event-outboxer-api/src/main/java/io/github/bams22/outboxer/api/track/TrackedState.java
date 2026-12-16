@@ -46,8 +46,8 @@ public enum TrackedState {
 
     /**
      * No hot-table row, but the opt-in archive ({@code event-outboxer.storage.archive-enabled=true},
-     * ADR-0008) holds one: the event was finalised after a {@code Success} or a {@code Skip}, or was
-     * coalesced into another event of the same dedup key at claim time (ADR-0037).
+     * ADR-0008) holds one. Success, skip, failure-policy deletion and coalescing can all leave
+     * an archive row. The coalescing representative may still be running (ADR-0037).
      */
     ARCHIVED,
 
@@ -56,7 +56,7 @@ public enum TrackedState {
      * which:
      *
      * <ul>
-     *   <li>the event was processed (or skipped, or coalesced) while the archive is disabled —
+     *   <li>the event was processed, skipped, deleted by policy or coalesced without archiving —
      *       success means {@code DELETE} (ADR-0008);
      *   <li>the publishing transaction never committed — it rolled back, or is still open in
      *       another thread (inside it, the publishing thread sees its own uncommitted row);
@@ -64,7 +64,7 @@ public enum TrackedState {
      *   <li>the id is simply unknown.
      * </ul>
      *
-     * <p>Enable the archive to get an authoritative "done" for arbitrary ids.
+     * <p>An archive can confirm removal while the archive row is retained.
      */
     ABSENT
 }

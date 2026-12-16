@@ -54,6 +54,29 @@ class DefaultOutboxEventTrackerTest {
                     .build();
 
     @Test
+    void coalescedIdCanCompleteBeforeItsRepresentativeFails() {
+        var left = save("merge");
+        var right = save("merge");
+        var representative = claim();
+        var swept = representative.id().equals(left) ? right : left;
+
+        assertThat(representative.coalesced()).extracting(c -> c.id()).containsExactly(swept);
+        assertThat(tracker.await(swept, Duration.ofSeconds(1)))
+                .isInstanceOf(AwaitResult.Completed.class);
+        assertThat(tracker.state(representative.id())).isEqualTo(TrackedState.PROCESSING);
+        assertThat(
+                        store.markDisabled(
+                                representative.id(),
+                                WORKER,
+                                representative.claimedVersion(),
+                                "failed"))
+                .isTrue();
+        assertThat(tracker.state(representative.id())).isEqualTo(TrackedState.DISABLED);
+        assertThat(tracker.await(swept, Duration.ofSeconds(1)))
+                .isInstanceOf(AwaitResult.Completed.class);
+    }
+
+    @Test
     void stateMapsTheHotTableStatus() {
         UUID id = save();
         assertThat(tracker.state(id)).isEqualTo(TrackedState.PENDING);
@@ -238,9 +261,14 @@ class DefaultOutboxEventTrackerTest {
     }
 
     private UUID save() {
+        return save(null);
+    }
+
+    private UUID save(@org.jspecify.annotations.Nullable String key) {
         UUID id = UUID.randomUUID();
         store.save(
                 PendingEvent.builder()
+                        .dedupKey(key)
                         .id(id)
                         .eventType(TYPE)
                         .payload(SerializedPayload.ofText("p"))

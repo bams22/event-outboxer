@@ -16,6 +16,8 @@ import static org.awaitility.Awaitility.await;
 import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.EventOutcome;
+import io.github.bams22.outboxer.api.observer.MaintenanceRunInfo;
+import io.github.bams22.outboxer.api.observer.OutboxListener;
 import io.github.bams22.outboxer.core.config.EventTypeConfig;
 import io.github.bams22.outboxer.core.config.MaintenanceConfig;
 import io.github.bams22.outboxer.core.config.UnknownHandlerPolicy;
@@ -74,6 +76,31 @@ class StaleClaimSweeperTest {
         if (engine != null && engine.isLifecycleActive()) {
             engine.stop(Duration.ofSeconds(2));
         }
+    }
+
+    @Test
+    void legacyStoreWithoutLocalRecoveryDoesNotReportSuccessfulSweeps() {
+        var heartbeats = new AtomicInteger();
+        var sweeps = new AtomicInteger();
+        engine =
+                engineWith(cfg -> cfg, m -> m.staleClaimSweepInterval(Duration.ofMillis(20)))
+                        .eventStore(new OutboxEngineRecoveryTest.DelegatingEventStore(store))
+                        .listener(
+                                new OutboxListener() {
+                                    @Override
+                                    public void onMaintenanceRunCompleted(MaintenanceRunInfo info) {
+                                        if ("heartbeat".equals(info.task()))
+                                            heartbeats.incrementAndGet();
+                                        if ("stale_claim_sweeper".equals(info.task()))
+                                            sweeps.incrementAndGet();
+                                    }
+                                })
+                        .handler(handler("KNOWN", (ctx, p) -> EventOutcome.success()))
+                        .build();
+        engine.start();
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> heartbeats.get() >= 2);
+        assertThat(sweeps).hasValue(0);
     }
 
     @Test
@@ -173,11 +200,9 @@ class StaleClaimSweeperTest {
                                         m.staleClaimSweepInterval(Duration.ofMillis(50))
                                                 .watchdogInterval(Duration.ofHours(1)))
                         .listener(
-                                new io.github.bams22.outboxer.api.observer.OutboxListener() {
-                                    public void onMaintenanceRunCompleted(
-                                            io.github.bams22.outboxer.api.observer
-                                                            .MaintenanceRunInfo
-                                                    info) {
+                                new OutboxListener() {
+                                    @Override
+                                    public void onMaintenanceRunCompleted(MaintenanceRunInfo info) {
                                         if (info.task().equals("stale_claim_sweeper"))
                                             sweepRuns.incrementAndGet();
                                     }

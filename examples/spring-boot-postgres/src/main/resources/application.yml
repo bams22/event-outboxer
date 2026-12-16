@@ -8,8 +8,8 @@ spring:
     url: jdbc:postgresql://localhost:5432/outbox
     username: outbox
     password: outbox
-  # spring.flyway.* is the application's own instance (db/migration: the orders
-  # table). The outbox schema is migrated by the starter's dedicated Flyway
+  # spring.flyway.* migrates orders and confirmation requests under db/migration.
+  # The outbox schema is migrated by the starter's dedicated Flyway
   # instance (ADR-0028) — its locations are fixed, nothing to list here.
 
 management:

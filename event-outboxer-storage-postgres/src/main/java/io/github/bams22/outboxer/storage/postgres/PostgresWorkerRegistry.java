@@ -13,6 +13,7 @@ import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.domain.WorkerInfo;
 import io.github.bams22.outboxer.domain.exception.WorkerRegistryException;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
+import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
 import io.github.bams22.outboxer.storage.postgres.internal.FlatMapJson;
 import io.github.bams22.outboxer.storage.postgres.internal.JsonbHandler;
@@ -26,6 +27,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +40,9 @@ import java.util.Optional;
  */
 public final class PostgresWorkerRegistry implements WorkerRegistry {
 
+    private final ConnectionSupplier connections;
+    private final SchemaResolver tables;
+    private final String sqlRecovery;
     private final OutboxJdbcRunner jdbc;
     private final String sqlUpsert;
     private final String sqlHeartbeat;
@@ -51,8 +56,8 @@ public final class PostgresWorkerRegistry implements WorkerRegistry {
     public PostgresWorkerRegistry(
             ConnectionSupplier connections, PostgresStorageProperties properties) {
         this.jdbc = new OutboxJdbcRunner(Objects.requireNonNull(connections, "connections"));
-        SchemaResolver tables =
-                new SchemaResolver(Objects.requireNonNull(properties, "properties"));
+        this.connections = connections;
+        this.tables = new SchemaResolver(Objects.requireNonNull(properties, "properties"));
 
         // last_heartbeat is written and compared with the DATABASE clock (now()) on purpose:
         // liveness decisions must not depend on application-JVM clock skew across pods.
@@ -82,6 +87,7 @@ public final class PostgresWorkerRegistry implements WorkerRegistry {
                         + " WHERE (last_heartbeat < now() - make_interval(secs => ?) OR"
                         + " graceful_stop) ORDER BY last_heartbeat LIMIT ?";
 
+        this.sqlRecovery = recoverySql(tables);
         this.sqlRemoveDead = "DELETE FROM " + tables.workers() + " WHERE worker_id = ANY(?)";
 
         this.sqlFindById =
@@ -93,6 +99,86 @@ public final class PostgresWorkerRegistry implements WorkerRegistry {
                 "SELECT worker_id, host, pid, started_at, last_heartbeat, metadata "
                         + "FROM "
                         + tables.workers();
+    }
+
+    /**
+     * Row locks fence heartbeat changes until deletion and release commit together. Both paths
+     * see one statement snapshot, so a deleted worker cannot be treated as missing in the same
+     * pass. Claims committed after this snapshot are picked up by a later missing-owner pass.
+     */
+    private static String recoverySql(SchemaResolver tables) {
+        return """
+        WITH expired AS (
+            SELECT worker_id FROM %1$s
+            WHERE graceful_stop OR last_heartbeat < now() - make_interval(secs => ?)
+            ORDER BY last_heartbeat, worker_id LIMIT ? FOR UPDATE SKIP LOCKED
+        ), removed AS (
+            DELETE FROM %1$s w USING expired d WHERE w.worker_id = d.worker_id
+            RETURNING w.worker_id
+        ), abandoned AS (
+            SELECT e.id, e.version, e.claimed_by FROM %2$s e
+            JOIN removed d ON e.claimed_by = d.worker_id
+            WHERE e.status = 'PROCESSING' FOR UPDATE OF e SKIP LOCKED
+        ), released AS (
+            UPDATE %2$s e SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL,
+                version = e.version + 1, attempts = attempts + 1, run_at = now(),
+                last_fail_reason = 'orphan-recovered: worker ' || e.claimed_by || ' was stale'
+            FROM abandoned a WHERE e.id = a.id AND e.version = a.version
+                AND e.status = 'PROCESSING' AND e.claimed_by = a.claimed_by
+            RETURNING 1
+        ), missing AS (
+            SELECT e.id, e.version, e.claimed_by FROM %2$s e
+            WHERE e.status = 'PROCESSING' AND e.claimed_at < now() - make_interval(secs => ?)
+                AND NOT EXISTS (SELECT 1 FROM %1$s w WHERE w.worker_id = e.claimed_by)
+            ORDER BY e.claimed_at, e.id LIMIT ? FOR UPDATE OF e SKIP LOCKED
+        ), recovered AS (
+            UPDATE %2$s e SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL,
+                version = e.version + 1, attempts = attempts + 1, run_at = now(),
+                last_fail_reason = 'orphan-recovered: missing worker ' || e.claimed_by
+            FROM missing m WHERE e.id = m.id AND e.version = m.version
+                AND e.status = 'PROCESSING' AND e.claimed_by = m.claimed_by
+            RETURNING 1
+        )
+        SELECT ARRAY(SELECT worker_id FROM removed),
+               (SELECT count(*) FROM released), (SELECT count(*) FROM recovered)
+        """
+                .formatted(tables.workers(), tables.events());
+    }
+
+    @Override
+    public Optional<Recovery> recoverOrphans(EventStore store, Duration deadThreshold, int limit) {
+        if (!(store instanceof PostgresEventStore postgres)
+                || !postgres.sharesWorkers(connections, tables)) {
+            return Optional.empty();
+        }
+        if (limit < 1 || deadThreshold.isNegative() || deadThreshold.isZero()) {
+            throw new IllegalArgumentException("positive recovery threshold and limit required");
+        }
+        double age = deadThreshold.toMillis() / 1000.0;
+        try {
+            return jdbc.queryOne(
+                    sqlRecovery,
+                    ps -> {
+                        ps.setDouble(1, age);
+                        ps.setInt(2, limit);
+                        ps.setDouble(3, age);
+                        ps.setInt(4, limit);
+                    },
+                    rs -> {
+                        Array ids = rs.getArray(1);
+                        try {
+                            var workers =
+                                    Arrays.stream((String[]) ids.getArray())
+                                            .map(WorkerId::new)
+                                            .toList();
+                            return new Recovery(workers, rs.getInt(2), rs.getInt(3));
+                        } finally {
+                            ids.free();
+                        }
+                    });
+        } catch (SQLException ex) {
+            throw new WorkerRegistryException("coordinated orphan recovery failed", ex);
+        }
     }
 
     @Override

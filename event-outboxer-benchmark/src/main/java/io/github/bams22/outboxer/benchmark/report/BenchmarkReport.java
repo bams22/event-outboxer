@@ -13,6 +13,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.bams22.outboxer.benchmark.db.StatementStats;
 import io.github.bams22.outboxer.benchmark.db.StorageState;
 import io.github.bams22.outboxer.benchmark.db.TableWrites;
+import io.github.bams22.outboxer.benchmark.scenario.Chaos;
+import io.github.bams22.outboxer.benchmark.scenario.PostgresRestart;
 import io.github.bams22.outboxer.benchmark.scenario.Scenario;
 import io.github.bams22.outboxer.benchmark.verify.ChaosEvent;
 import io.github.bams22.outboxer.benchmark.verify.InvariantReport;
@@ -70,12 +72,42 @@ public record BenchmarkReport(
     }
 
     /**
-     * The run's overall verdict: drained in time, invariants hold, storage is clean. Numbers never
-     * take part (ADR-0034 §5).
+     * The run passes when it exercised the fault plan, drained in time, preserved the invariants
+     * and left clean storage. Performance never affects the verdict (ADR-0034 §5).
      */
     @JsonProperty("passed")
     public boolean passed() {
-        return processing.drained() && invariants.passed() && storage.clean();
+        return processing.drained() && invariants.passed() && storage.clean() && chaosCompleted();
+    }
+
+    /**
+     * Every requested fault must have fired at or above its trigger while work remained.
+     * Replacement workers may finish starting after the survivors have drained the queue.
+     */
+    @JsonProperty("chaosCompleted")
+    public boolean chaosCompleted() {
+        Chaos plan = scenario.chaos();
+        boolean killed = plan.killWorkers() == 0;
+        boolean respawned = killed || !plan.respawnKilled();
+        boolean restarted = plan.postgresRestart() == PostgresRestart.NONE;
+        for (ChaosEvent event : chaos) {
+            switch (event.kind()) {
+                case WORKER_KILLED ->
+                        killed =
+                                event.workerIds().size() == plan.killWorkers()
+                                        && duringDrain(event, plan.killAtProgress());
+                case WORKER_SPAWNED ->
+                        respawned = killed && event.workerIds().size() == plan.killWorkers();
+                case POSTGRES_RESTARTED ->
+                        restarted = duringDrain(event, plan.postgresRestartAtProgress());
+            }
+        }
+        return killed && respawned && restarted;
+    }
+
+    private boolean duringDrain(ChaosEvent event, double trigger) {
+        return event.progress() >= trigger * scenario.events()
+                && event.progress() < processing.handled();
     }
 
     /**

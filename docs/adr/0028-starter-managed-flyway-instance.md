@@ -143,11 +143,27 @@ recursive-scan collision for everyone.
 - New migrations go under `event-outboxer/migration/<lane>/` and keep
   the single shared version sequence; lanes must stay disjoint in the
   tables they touch (the `outOfOrder` guarantee depends on it).
-- Once a release has users, shipped SQL is frozen by checksum — path
-  moves are fine, edits are not. (The header comments were refreshed
-  in this change while no released installation depended on them.)
+- Write every migration so it can run again against a compatible
+  schema without replacing existing objects or rewriting populated
+  data. Use new versions for schema changes. Preserve checksums of
+  shipped files after the transition below.
 - The `FlywayConfigurationCustomizer` that feeds the placeholder into
   the application's instance stays, for the `enabled=false` path.
+
+### Amendment for 0.11.0 — repeatable execution of versioned SQL
+
+V001–V009 gained existence guards in place so the same files can be
+applied to a partially migrated schema. They keep their version numbers
+and filenames. V010 follows the same convention. Independent histories
+in the upgrade test force actual DDL execution on populated tables.
+
+The changed text requires a [manual Flyway checksum update](../STORAGE.md#upgrading-flyway-history-from-0100)
+for existing installations. The script runs only at the operator's
+request, outside the fixed locations. It matches the published 0.10.0
+checksums and leaves unknown scripts, baselines and failed rows alone.
+Automatic history repair could hide unrelated changes, especially when
+the application owns the history. Liquibase accepts the original
+checksums through explicit per-changeset entries.
 
 ### Operations
 

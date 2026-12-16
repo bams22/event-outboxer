@@ -27,7 +27,7 @@ import org.jspecify.annotations.Nullable;
  * @param redisUri Redis URI for the {@code redis} locker, {@code null} otherwise
  * @param scenario the effective scenario
  * @param workerId the id this process must run under
- * @param readyFile path the worker creates once its context is up
+ * @param readyFile path the worker creates after initialization, before starting its engine
  */
 public record WorkerSpec(
         DatabaseCoordinates database,
@@ -45,7 +45,16 @@ public record WorkerSpec(
         Objects.requireNonNull(readyFile, "readyFile must not be null");
     }
 
-    /** Writes this spec to {@code file}. */
+    /**
+     * Acknowledgement that the engine started after the driver released the fleet.
+     */
+    Path startedFile() {
+        return Path.of(readyFile).resolveSibling(workerId + ".started");
+    }
+
+    /**
+     * Writes this spec to {@code file}.
+     */
     public void write(Path file) {
         try {
             MAPPER.writeValue(file.toFile(), this);
@@ -54,7 +63,9 @@ public record WorkerSpec(
         }
     }
 
-    /** Reads a spec from {@code file}. */
+    /**
+     * Reads a spec from {@code file}.
+     */
     public static WorkerSpec read(Path file) {
         try {
             return MAPPER.readValue(file.toFile(), WorkerSpec.class);

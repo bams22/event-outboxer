@@ -64,15 +64,11 @@ Forces that shape the answer:
   published is in general *not* the JVM that processes. A completion
   signal therefore cannot be an in-process callback; the database is
   the only shared truth.
-- **ADR-0008** — success means `DELETE` from the hot table; the archive
-  is opt-in. Without the archive, "the row is gone" is the only trace
-  of success, and it is indistinguishable from "this id never
-  existed" or "the publishing transaction rolled back". `Skip`
-  outcomes route through `markProcessed` as well, so with the archive
-  on they are archived like successes.
-- **ADR-0015** — at-least-once: a handler may run twice for one event.
-  "Done" can only mean "the engine finalised it after at least one
-  successful run". A per-run *result value* has no single owner.
+- **ADR-0008** — success, skip, deletion by failure policy and coalescing
+  can all leave the active table. The archive is optional and subject
+  to retention.
+- **ADR-0015** — at-least-once delivery permits repeated execution.
+  A coalesced duplicate can disappear before any handler invocation.
 - **ADR-0006** and the lease-locker experiment — LISTEN/NOTIFY was
   measured and removed; it serialises commits and does not survive
   pgBouncer transaction pooling. Push-style completion signals through
@@ -169,10 +165,9 @@ observer can say about an id that is *not* in the hot table.
 `ABSENT` is documented as *exactly* what it is: processed without the
 archive enabled, never committed, purged by retention, or simply an
 unknown id. The library does not know which, and `state()` does not
-pretend to. With `event-outboxer.storage.archive-enabled=true` every
-successful or skipped event resolves to `ARCHIVED`, which is the
-configuration to recommend to anyone who needs an authoritative
-"done" for arbitrary ids.
+pretend to. When the archive is enabled, `ARCHIVED` confirms that the
+archive held a row at lookup time. The stored row cannot prove that
+the representative of a coalesced group succeeded.
 
 ### 4. `await(id, timeout[, pollInterval])` — bounded, DB-polled
 
@@ -215,14 +210,14 @@ publishing transaction has committed. The method:
    `AwaitInterruptedException` (unchecked, like every other
    `OutboxException`).
 
-`Completed` means "the outbox has finalised this event after at least
-one `Success` or `Skip`" (ADR-0015). One consequence of the handle
-contract must be written down rather than hidden: an id whose
-publishing transaction rolled back is also "not in the hot table" and
-is reported `Completed` with `archived == null`. The caller owns that
-transaction and knows whether it committed; `await` is the handle for
-ids the caller committed, `state()` is the query for ids of unknown
-provenance.
+`Completed` means that no active row was observed for the requested
+id. A coalesced duplicate can disappear as soon as its representative
+is claimed. That representative can later reach `DISABLED`.
+`FailureDecision.Delete` also follows the processed path. Retention,
+an unknown id or a rolled-back publication can produce the same result
+with a null archive row. Use `await` after commit, and `state` for ids
+of unknown provenance. This clarification in 0.11 preserves the three
+sealed result types and existing polling behaviour.
 
 ### 5. Where it lives
 
@@ -256,7 +251,8 @@ provenance.
 - No result values. The supported pattern is documented as a recipe:
   the handler persists its outcome in the application's own table
   inside the handler's transaction, keyed by `EventContext.eventId()`;
-  `Completed` is the signal to read it.
+  verify its presence and contents before reporting success. Coalesced
+  tasks need a business key and a processed revision.
 - No `Future` from `publish()`, no completion callbacks for
   application code, no cross-service awaiting. This ADR draws the
   "not request-reply" line next to ADR-0001's "not cross-service"
@@ -309,8 +305,8 @@ exists.
   up on its poller's cadence (immediately on the publishing instance
   thanks to the after-commit wake, up to 10 s elsewhere). Waiting does
   not make the engine faster.
-- Anyone who needs an authoritative "done" for arbitrary ids turns on
-  the archive; without it `ABSENT` is the honest answer.
+- Use the archive for lifecycle history. Use application state to
+  confirm a business effect.
 - Results travel through the application's own tables, never through
   the outbox.
 

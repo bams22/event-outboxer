@@ -2,16 +2,9 @@
 
 ## Status
 
-Accepted (amended 2026-09-07 by
-[ADR-0037](0037-claim-time-dedup-coalescing.md): coalescing moved to
-the claim, so the replay statement of §3 lost its `ON CONFLICT`
-arbiter — the V004 unique index it named no longer exists — and
-inserts plainly; `ReplayOutcome.COALESCED` and
-`ReplayAllResult.coalesced` are gone, a replayed row next to a live
-PENDING twin is collapsed by the next claim; and the archive
-additionally receives the duplicates a claim sweeps, marked
-`last_fail_reason = 'coalesced at claim'`. The archived `dedup_key`
-column and everything else here stand.)
+Accepted. [ADR-0037](0037-claim-time-dedup-coalescing.md) moved
+coalescing to claim on 2026-09-07. The 2026-12-16 amendment preserves
+the claim version across replay and locks the source archive rows.
 
 ## Date
 
@@ -19,7 +12,7 @@ column and everything else here stand.)
 
 ## Context
 
-Two operational gaps around the opt-in archive (ADR-0008):
+The opt-in archive (ADR-0008) raised three operational issues.
 
 - **The dedup key dies at archive time.** The `event_archive` table has
   no `dedup_key` column — ADR-0021 deliberately noted "the key's
@@ -33,31 +26,33 @@ Two operational gaps around the opt-in archive (ADR-0008):
   At-least-once semantics make re-execution legal by contract — handler
   idempotency is already mandatory (ADR-0015) — but the library offered
   no supported path from `event_archive` back to `events`.
+- **Late completion can match a replay.** A worker's claim at version
+  1 expires. A peer processes version 3 and archives it. Resetting the
+  version to zero on replay lets the original worker claim version 1
+  again. Its first attempt can now finalize the replay because the
+  event id, worker id and version all match (ADR-0014).
 
 ## Decision
 
-### 1. The archive carries `dedup_key` (migration V008)
+### 1. Preserve the dedup key and version in the archive
 
-`ALTER TABLE event_archive ADD COLUMN dedup_key VARCHAR(256)` —
-nullable, **no index, no uniqueness**. Both archiving CTEs
-(`markProcessed`, `markProcessedAll`) copy the column; `ArchivedEvent`
-gains a trailing `dedupKey` component. Runtime coalescing semantics are
-untouched: the partial unique index stays on the hot `events` table
-only, and archive rows never block a key. Rows with the same
-`(event_type, dedup_key)` accumulate in the archive naturally — the key
-is reusable after every processed run. Rows archived before V008 keep
-`NULL`.
+V008 adds a nullable `dedup_key VARCHAR(256)` for audit and replay.
+Rows archived before V008 have a null key. Multiple rows can share
+a key. `ArchivedEvent.dedupKey()` exposes the stored value.
+
+V010 adds a nullable `version BIGINT`. All three archive paths
+(`markProcessed`, `markProcessedAll` and the duplicate sweep in
+`claim`) copy the last version from `events`. This includes duplicates
+that have already been replayed or retried. The version stays internal
+to the adapter. The `ArchivedEvent` record shape is unchanged by V010.
 
 ### 2. Replay from archive on the `OutboxAdmin` port
 
-Two new methods (ADR-0019 surface):
-
-- `replayFromArchive(id)` → `ReplayOutcome {REPLAYED, COALESCED,
-  ID_IN_USE, NOT_FOUND}`
+- `replayFromArchive(id)` → `ReplayOutcome {REPLAYED, ID_IN_USE, NOT_FOUND}`.
 - `replayAllFromArchive(eventType, archivedAfter?, archivedBefore?,
-  limit, after?)` → `ReplayAllResult(replayed, coalesced, idInUse,
-  next)` — window bounds exclusive, rows taken oldest-archived first,
-  `after`/`next` a keyset `ArchiveCursor(archivedAt, id)`.
+  limit, after?)` → `ReplayAllResult(replayed, idInUse, next)`.
+  The window bounds are exclusive. Bulk replay visits the oldest
+  archives first, using `ArchiveCursor(archivedAt, id)` for paging.
 
 Because both window bounds are exclusive, an `archivedAfter` that is not
 strictly before `archivedBefore` cannot match a row. That is rejected
@@ -66,11 +61,15 @@ a UI with its two date pickers swapped would otherwise report "nothing
 to replay" for an incident window, and the operator would read that as
 "already done".
 
-A replayed row re-enters `events` as a fresh operator-initiated event:
-`status='PENDING'`, `attempts=0`, `version=0`, `created_at=now()`,
-`run_at=now()`, `last_fail_reason='replayed from archive'`; `priority`,
-payload lanes, `trace_context` and `dedup_key` are copied verbatim.
-Pollers pick it up on the next cycle — no engine involvement.
+Replay returns the original id to `PENDING` with `attempts=0`,
+`created_at=now()`, `run_at=now()` and
+`last_fail_reason='replayed from archive'`. It preserves `priority`,
+both payload lanes, `trace_context` and `dedup_key`. Replay advances
+the recorded version by one and the next claim increments it again.
+A row archived at version 3 therefore returns at version 4, and its
+next claim gets version 5. Only rows with an unknown version start at
+zero. See the [upgrade procedure](../STORAGE.md#upgrading-an-archive-to-011)
+before replaying any such row.
 
 `created_at` is deliberately *not* preserved. It is the column the whole
 operational surface ages rows by — `purgeDisabled` (retention has no
@@ -87,16 +86,15 @@ archive right up to the moment the row is moved.
 
 ```sql
 WITH src AS MATERIALIZED (
-    SELECT ..., archived_at FROM event_archive WHERE ...
+    SELECT ..., archived_at, version FROM event_archive WHERE ... FOR UPDATE
 ), blocked AS (
     SELECT s.id FROM src s WHERE EXISTS (SELECT 1 FROM events e WHERE e.id = s.id)
 ), ins AS (
     INSERT INTO events (..., attempts, status, created_at, run_at,
-                        last_fail_reason, version, dedup_key)
-    SELECT ..., 0, 'PENDING', now(), now(), 'replayed from archive', 0, dedup_key FROM src
+                        last_fail_reason, version)
+    SELECT ..., 0, 'PENDING', now(), now(), 'replayed from archive',
+           COALESCE(version + 1, 0) FROM src
     WHERE id NOT IN (SELECT id FROM blocked)
-    ON CONFLICT (event_type, dedup_key)
-        WHERE status = 'PENDING' AND dedup_key IS NOT NULL DO NOTHING
     RETURNING id
 ), del AS (
     DELETE FROM event_archive a USING ins WHERE a.id = ins.id RETURNING a.id
@@ -109,32 +107,22 @@ SELECT (SELECT count(*) FROM src)     AS found,
        (SELECT id FROM src ORDER BY archived_at DESC, id DESC LIMIT 1) AS cursor_id
 ```
 
-- **Coalesce keeps the archive row.** The `ON CONFLICT` arbiter is the
-  same clause the publisher's insert uses (V004): if a `PENDING` event
-  with the same `(event_type, dedup_key)` already exists, the work is
-  already scheduled — nothing is inserted, and because `del` deletes
-  only ids the INSERT actually returned, the audit row survives
-  *structurally*, not by statement ordering luck.
-- **Duplicate keys within one bulk batch** resolve the same way: the
-  second row's speculative insert conflicts against the first's and is
-  skipped by `DO NOTHING`; `ORDER BY archived_at, id` in `src` makes
-  the winner deterministic (oldest archived replays, newer stay).
-- **An id already live does not abort the batch.** `ON CONFLICT`
-  accepts exactly one arbiter index, and it is spent on the ADR-0021
-  partial index — a primary-key collision is therefore *not* swallowed
-  by it and aborts the whole statement. Since the batch is one
-  statement, a single such row would replay none of the window, and
-  because the window is deterministic the sweep would retry it forever
-  with no supported way to identify or skip the offender. The
-  `blocked` anti-join excludes those ids up front, turning a fatal
-  abort into a counted, skipped row. (A publish of the same id
-  concurrent with this statement still raises — a genuine race, better
-  surfaced than swallowed.)
-- **`src` is `MATERIALIZED`.** The "oldest archived row wins" rule
-  above relies on the INSERT consuming `src` in `(archived_at, id)`
-  order. PostgreSQL guarantees the ordering of a query's output, not
-  the row-processing order of an inlined CTE; materializing it is what
-  makes the guarantee real rather than incidental.
+- **Lock before inserting.** `FOR UPDATE` in `src` prevents a second
+  replay from inserting an obsolete version after the first transaction
+  has already moved the row. This also covers a fast claim and archive
+  under the same id. Replay waits for locks so a rolled-back change
+  cannot cause the cursor to skip its row. Retention uses
+  `FOR UPDATE SKIP LOCKED` and can revisit the row in a later pass.
+- **Materialize the source batch.** The cursor and insert both read
+  the same rows. `del` removes only the ids returned by `ins`.
+- **Allow repeated keys.** A live `PENDING` twin and other rows with
+  the same key in the batch can all coexist. The next claim coalesces
+  eligible duplicates up to its sweep limit. With archiving enabled
+  they return to the archive marked `coalesced at claim` (ADR-0037).
+- **Count live ids.** `blocked` skips ids already in `events` and
+  leaves their archive rows in place. A concurrent publication of the
+  same id after the statement snapshot can still raise a primary-key
+  conflict, rolling back the whole statement.
 - **The sweep gets its own index (migration V009).** The bulk query is
   `WHERE event_type = ? [AND archived_at …] ORDER BY archived_at, id
   LIMIT ?`, and neither V002 index serves it: `idx_archive_archived_at`
@@ -148,10 +136,9 @@ SELECT (SELECT count(*) FROM src)     AS found,
   a batch stays O(limit). The archive is append-only apart from replay
   and purge, so the write cost is one index maintenance per archived
   row — the same trade V002 already took twice.
-- Outcome mapping: `found=0` → `NOT_FOUND`; `inserted>0` → `REPLAYED`;
-  `id_in_use>0` → `ID_IN_USE`; else `COALESCED`. Bulk:
-  `replayed=inserted`, `idInUse=id_in_use`,
-  `coalesced=found-inserted-id_in_use`.
+- Single replay returns `NOT_FOUND` when `found=0`, `REPLAYED` when
+  `inserted=1` and `ID_IN_USE` when `id_in_use=1`. Bulk replay reports
+  `inserted` as `replayed` and `id_in_use` as `idInUse`.
 
 ### 4. Surfaces
 
@@ -172,17 +159,15 @@ SELECT (SELECT count(*) FROM src)     AS found,
 
 ## Alternatives considered
 
-- **Delete-first CTE (`DELETE ... RETURNING` feeding the INSERT, the
-  mirror of the archiving finalize)** — on coalesce the archive row is
-  already deleted while the INSERT inserts nothing: the event vanishes
-  entirely. Data loss; rejected.
-- **Two statements in a transaction** — the same orphan-row race class
-  ADR-0008's finalize already rejected, plus the admin runner leases a
-  connection per statement; a single CTE needs neither.
-- **Deleting the archive row on coalesce** ("the replay was logically
-  performed") — loses the audit record of a real past execution and
-  buys nothing: the pending event will be archived on its own
-  completion. Rejected.
+- **Delete-first CTE.** A skipped insert for a live id must leave
+  the archive row intact. Inserting first ensures that the delete
+  sees only ids that actually moved.
+- **Two statements.** The admin runner leases a connection per
+  statement. A single CTE keeps the archive lock, insert and delete
+  in one transaction even for autocommit connections.
+- **A new token per claim.** A distinct claim token could also prevent
+  a late finalize, but it would change the existing finalize contract
+  for every adapter. Persisting the version suffices for replay.
 - **A unique index on `archive(event_type, dedup_key)`** — impossible
   by definition (the key recurs across processed runs) and an index
   would tax every archiving INSERT for the sake of rare manual
@@ -193,19 +178,18 @@ SELECT (SELECT count(*) FROM src)     AS found,
 
 ## Consequences
 
-- **Migration coupling (upgrade note).** The archiving CTEs now name
-  `dedup_key`: a deployment with `archive-enabled=true` that upgrades
-  the jar without applying V008 fails every `markProcessed` at runtime.
-  Starter-managed Flyway applies V008 automatically; Liquibase users
-  must include the `outbox-archive-008-dedup-key` changeset; the
-  ADR-0028 legacy-upgrade recipe is unchanged — `baseline-version=7`,
-  the highest migration a ≤ 0.4.0 install actually applied. Baselining
-  at 8 would mark V008 as already applied and skip it forever, which is
-  precisely the broken-`markProcessed` failure above. V009 is an index
-  only: skipping it costs bulk-replay performance, not correctness.
-- **Operator sweeps are driven by the cursor, not by the counters.**
-  Rows that stay archived — coalesced, or their id already live — are
-  found again by the same window, so no counter is a usable loop
+- **Upgrade before replay.** Starter-managed Flyway applies V010.
+  Liquibase users include `outbox-archive-010-version` from the
+  archive changelog. Apply the migration before 0.11 accesses the
+  archive. The ADR-0028 baseline for installations up to 0.4.0
+  remains 7, so V008 through V010 still run.
+- **Pause replay during the rolling upgrade.** Existing rows and rows
+  written by 0.10 have `version IS NULL`. Their last version cannot be
+  reconstructed. Finish restarting all 0.10 JVMs and let every attempt
+  from the mixed deployment finish or stop, including attempts on
+  0.11. Only then can replay safely use zero for those rows.
+- **Follow the cursor to the end of a sweep.** Rows with an id already
+  live stay archived, so no counter is a usable loop
   condition. `ReplayAllResult.next()` is the `(archived_at, id)` of the
   last row the batch *considered*, whatever its verdict; feed it back
   as `after` and loop until it is `null`. The keyset is the pair, not
@@ -240,10 +224,11 @@ SELECT (SELECT count(*) FROM src)     AS found,
   precedent the replay statement mirrors (in reverse).
 - [ADR-0019](0019-admin-and-retention-surface.md) — the `OutboxAdmin`
   port and the two admin surfaces the replay operations extend.
-- [ADR-0021](0021-dedup-key-single-inflight-per-key.md) — the dedup
-  key and the `ON CONFLICT` arbiter the replay insert reuses; its
-  "archive does not carry the key" consequence is superseded here.
+- [ADR-0037](0037-claim-time-dedup-coalescing.md) — a claim coalesces
+  the due rows with the same key, including replays.
+- [ADR-0014](0014-optimistic-locking-via-version-field.md) — optimistic
+  locking on the live id, worker and version.
 - [ADR-0015](0015-at-least-once-semantics.md) — handler idempotency is
   what makes re-execution legal by contract.
-- [ADR-0028](0028-starter-managed-flyway-instance.md) — how V008
-  reaches databases.
+- [ADR-0028](0028-starter-managed-flyway-instance.md) — how archive
+  migrations reach databases.

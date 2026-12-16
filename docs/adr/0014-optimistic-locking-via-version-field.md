@@ -366,3 +366,13 @@ short, `deadThreshold` too short).
 - [ADR-0034](0034-benchmark-and-invariant-harness.md) — the harness
   that found the flush-lock convoy and measured the 2026-09-04
   amendment; sessions under `docs/benchmarks/`.
+
+## Amendment — 0.11
+
+Archive migration V010 carries the last row version across replay.
+See [ADR-0033](0033-archive-dedup-key-and-replay-from-archive.md) for
+legacy history. Batch verdicts are sets of ids, so two versions of an
+id must never share a statement. The group committer stops its drain
+at the next repeated id and flushes that attempt separately. The
+engine wraps only the `EventFinalizer` operations. The existing
+`GroupCommitEventStore` facade delegates to the same implementation.

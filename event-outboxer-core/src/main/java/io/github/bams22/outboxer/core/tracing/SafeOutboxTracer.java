@@ -13,8 +13,7 @@ import io.github.bams22.outboxer.spi.OutboxTracer;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Defensive {@link OutboxTracer} decorator (ADR-0023). Catches every {@link RuntimeException} an
@@ -25,9 +24,8 @@ import org.slf4j.LoggerFactory;
  * <p>The engine wraps the configured tracer exactly once via {@link #wrap(OutboxTracer)}; the
  * publisher and dispatcher then call the port without any tracing-specific try/catch of their own.
  */
+@Slf4j
 public final class SafeOutboxTracer implements OutboxTracer {
-
-    private static final Logger log = LoggerFactory.getLogger(SafeOutboxTracer.class);
 
     private final OutboxTracer delegate;
 

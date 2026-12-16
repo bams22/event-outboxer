@@ -34,12 +34,17 @@ import org.springframework.util.ClassUtils;
  * design; {@code event-outboxer.admin.rest.enforce-authority=false} opts out of the check
  * explicitly.
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = "io.github.bams22.outboxer.spring.OutboxEngineAutoConfiguration")
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnProperty(prefix = "event-outboxer.admin.rest", name = "enabled", havingValue = "true")
 // No classes listed on purpose: registers the binding infrastructure only, while the properties
 // bean itself is declared below under the stable name the controller's SpEL dereferences.
 @EnableConfigurationProperties
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class OutboxAdminRestAutoConfiguration {
 
     private static final String SECURITY_MARKER_CLASS =

@@ -18,9 +18,8 @@ import io.github.bams22.outboxer.spi.EventStore;
 import java.time.Duration;
 import java.util.Objects;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Worker-local safety net for abandoned PROCESSING claims. Queued and running claims are
@@ -31,9 +30,8 @@ import org.slf4j.LoggerFactory;
  * <p><b>Construction.</b> {@code StaleClaimSweeperTask.builder()} — see the constructor for
  * required collaborators and defaults.
  */
+@Slf4j
 public final class StaleClaimSweeperTask implements Runnable {
-
-    private static final Logger log = LoggerFactory.getLogger(StaleClaimSweeperTask.class);
 
     private final WorkerId workerId;
     private final InFlightRegistry inFlight;

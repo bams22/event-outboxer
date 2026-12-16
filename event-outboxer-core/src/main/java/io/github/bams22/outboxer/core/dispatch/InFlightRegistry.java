@@ -12,13 +12,20 @@ package io.github.bams22.outboxer.core.dispatch;
 import io.github.bams22.outboxer.domain.ClaimedEvent;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.EventStore;
+import io.github.bams22.outboxer.spi.LocalClaimRecovery;
+import io.github.bams22.outboxer.spi.LocalClaimRecovery.Candidate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -55,15 +62,61 @@ public final class InFlightRegistry {
     }
 
     /**
-     * Serialize the protected-id snapshot and sweep with dispatch registration. The SQL operation
-     * is bounded to one batch; claims registered afterwards must validate ownership before running.
+     * Identity of the exact claim being recovered. A redelivery can reuse both worker and id.
+     *
+     * @param worker owner of the claim
+     * @param id event id
+     * @param version version at claim time
      */
-    public synchronized int sweepAbandoned(
-            EventStore store, Duration threshold, int limit, WorkerId workerId) {
-        Set<UUID> protectedIds = new HashSet<>();
-        for (Entry entry : entries.values()) protectedIds.add(entry.eventId());
-        for (var claim : queued) protectedIds.add(claim.id());
-        return store.sweepStaleOwned(threshold, limit, workerId, protectedIds);
+    private record Attempt(WorkerId worker, UUID id, long version) {}
+
+    private final Map<Attempt, CompletableFuture<Void>> reservations = new HashMap<>();
+
+    /**
+     * Keep blocking selection and guarded updates outside the monitor. Reserve only the selected
+     * attempts still absent locally. A dispatch racing this reservation must wait for the verdict
+     * before its ownership check. Single-phase adapters retain the synchronized fallback.
+     */
+    public int sweepAbandoned(EventStore store, Duration threshold, int limit, WorkerId workerId) {
+        var recovery = store.localClaimRecovery();
+        if (recovery.isEmpty()) {
+            synchronized (this) {
+                return store.sweepStaleOwned(threshold, limit, workerId, protectedIds());
+            }
+        }
+        LocalClaimRecovery adapter = recovery.get();
+        var candidates = adapter.find(threshold, limit, workerId, protectedIds());
+        if (candidates.isEmpty()) return 0;
+        var completed = new CompletableFuture<Void>();
+        List<Candidate> reserved = new ArrayList<>();
+        synchronized (this) {
+            var protectedNow = protectedIds();
+            for (var candidate : candidates) {
+                if (protectedNow.contains(candidate.id())) continue;
+                var key = new Attempt(workerId, candidate.id(), candidate.version());
+                if (reservations.putIfAbsent(key, completed) == null) {
+                    reserved.add(candidate);
+                }
+            }
+        }
+        if (reserved.isEmpty()) return 0;
+        try {
+            return adapter.reclaim(threshold, workerId, List.copyOf(reserved));
+        } finally {
+            synchronized (this) {
+                for (var c : reserved) {
+                    reservations.remove(new Attempt(workerId, c.id(), c.version()));
+                }
+            }
+            completed.complete(null);
+        }
+    }
+
+    private synchronized Set<UUID> protectedIds() {
+        Set<UUID> ids = new HashSet<>();
+        for (Entry entry : entries.values()) ids.add(entry.eventId());
+        for (var claim : queued) ids.add(claim.id());
+        return ids;
     }
 
     private final ConcurrentMap<DispatchHandle, Entry> entries = new ConcurrentHashMap<>();
@@ -73,9 +126,26 @@ public final class InFlightRegistry {
      * Register one dispatch, keyed by its handle. A stale queued task cannot replace bookkeeping
      * for a newer attempt of the same event. Re-registering the same dispatch is idempotent.
      */
-    public synchronized void register(Entry entry) {
+    public void register(Entry entry) {
         Objects.requireNonNull(entry, "entry must not be null");
-        entries.put(entry.handle(), entry);
+        while (true) {
+            CompletableFuture<Void> pending;
+            synchronized (this) {
+                pending =
+                        reservations.isEmpty()
+                                ? null
+                                : reservations.get(
+                                        new Attempt(
+                                                entry.workerId(),
+                                                entry.eventId(),
+                                                entry.claimedVersion()));
+                if (pending == null) {
+                    entries.put(entry.handle(), entry);
+                    return;
+                }
+            }
+            pending.join();
+        }
     }
 
     /**

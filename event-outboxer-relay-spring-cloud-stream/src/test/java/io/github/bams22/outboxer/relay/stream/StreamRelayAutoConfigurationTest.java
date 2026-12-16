@@ -89,6 +89,17 @@ class StreamRelayAutoConfigurationTest {
     }
 
     @Test
+    void masterSwitchDisablesTheRelayEvenWithItsDependenciesPresent() {
+        withCollaborators()
+                .withPropertyValues("event-outboxer.enabled=false")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).doesNotHaveBean(StreamRelayEventHandler.class);
+                            assertThat(ctx).doesNotHaveBean(StreamOutboxPublisher.class);
+                        });
+    }
+
+    @Test
     void rejectsUnacknowledgedKafkaConfiguration() {
         withCollaborators()
                 .withPropertyValues("spring.cloud.stream.kafka.bindings.b.producer.sync=false")

@@ -18,6 +18,9 @@ import io.github.bams22.outboxer.domain.PendingEvent;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.ClaimRequest;
+import io.github.bams22.outboxer.spi.EventStore;
+import io.github.bams22.outboxer.spi.OutboxAdmin;
+import io.github.bams22.outboxer.spi.OutboxDiagnostics;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryOutboxAdmin;
 import java.time.Instant;
@@ -28,6 +31,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 class OutboxAdminEndpointTest {
 
@@ -35,6 +40,38 @@ class OutboxAdminEndpointTest {
 
     private InMemoryEventStore store;
     private OutboxAdminEndpoint endpoint;
+
+    @Test
+    void pendingTypesSelectorDoesNotRequireAnEventId() {
+        var id = disableOne("OLD", "private");
+        endpoint.reenable(id.toString(), null);
+        var response = endpoint.event("pending-types");
+        assertThat(response).containsOnlyKeys("types");
+        assertThat((List<?>) response.get("types")).hasSize(1);
+    }
+
+    @Test
+    void masterSwitchDisablesTheEndpointEvenWithItsDependenciesPresent() {
+        var runner =
+                new ApplicationContextRunner()
+                        .withConfiguration(
+                                AutoConfigurations.of(OutboxAdminActuatorAutoConfiguration.class))
+                        .withBean(EventStore.class, () -> store)
+                        .withBean(OutboxAdmin.class, () -> new InMemoryOutboxAdmin(store))
+                        .withPropertyValues(
+                                "management.endpoints.web.exposure.include=outboxadmin");
+
+        var types = List.of(new OutboxDiagnostics.PendingType("T", 3, null, null, false));
+        runner.withBean(OutboxDiagnostics.class, () -> () -> types)
+                .run(
+                        ctx ->
+                                assertThat(
+                                                ctx.getBean(OutboxAdminEndpoint.class)
+                                                        .event("pending-types"))
+                                        .containsEntry("types", types));
+        runner.withPropertyValues("event-outboxer.enabled=false")
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(OutboxAdminEndpoint.class));
+    }
 
     @BeforeEach
     void setUp() {

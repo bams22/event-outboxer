@@ -12,6 +12,7 @@ package io.github.bams22.outboxer.benchmark.target.outboxer;
 import io.github.bams22.outboxer.benchmark.ledger.JdbcLedger;
 import io.github.bams22.outboxer.benchmark.scenario.Scenario;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,12 +20,13 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 /**
  * Entry point of a forked worker JVM ({@code --bench.role=worker --bench.spec=<file>}). Boots one
- * worker context writing into the database ledger, marks itself ready, then waits: for {@code
- * SIGTERM} (graceful stop through the shutdown hook, claims released) or for the driver to go away
- * (stdin reaches end-of-file when the parent dies), which also stops it. {@code SIGKILL} needs no
- * cooperation.
+ * worker context writing into the database ledger and waits for the fleet's start signal before
+ * starting the engine. Acknowledges startup and stops gracefully on {@code SIGTERM} or when
+ * the driver goes away (stdin reaches end-of-file). {@code SIGKILL} needs no cooperation.
  */
 public final class WorkerProcess {
+
+    static final int START = 1;
 
     private WorkerProcess() {}
 
@@ -50,7 +52,7 @@ public final class WorkerProcess {
                             spec.workerId(),
                             false,
                             ledger,
-                            false);
+                            () -> awaitStart(spec));
         } catch (RuntimeException e) {
             e.printStackTrace(System.err);
             ledger.close();
@@ -65,7 +67,7 @@ public final class WorkerProcess {
                 };
         Runtime.getRuntime().addShutdownHook(new Thread(stop, "bench-worker-stop"));
         try {
-            Files.writeString(Path.of(spec.readyFile()), spec.workerId());
+            Files.writeString(spec.startedFile(), spec.workerId());
         } catch (IOException e) {
             e.printStackTrace(System.err);
             stop.run();
@@ -76,11 +78,22 @@ public final class WorkerProcess {
         return 0;
     }
 
+    private static void awaitStart(WorkerSpec spec) {
+        try {
+            Files.writeString(Path.of(spec.readyFile()), spec.workerId());
+            if (System.in.read() != START) {
+                throw new IllegalStateException("Driver disconnected before worker start");
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Worker start barrier failed", e);
+        }
+    }
+
     private static void waitForParent() {
         try {
             // Blocks until the driver closes its end of the pipe or exits.
             while (System.in.read() != -1) {
-                // Nothing is ever sent; consume and keep waiting.
+                // No further commands after START.
             }
         } catch (IOException e) {
             // Pipe broken: treat as "parent gone".

@@ -160,7 +160,9 @@ Call `await` **after** the publishing transaction commits — inside it
 the row is invisible to the engine, and the starter's tracker throws
 `AwaitInTransactionException` rather than wait out the timeout. No
 handler result value is ever stored: write it to your own table keyed
-by `EventContext.eventId()` and read it once `Completed` arrives.
+by `EventContext.eventId()`. `Completed` means the active lookup found
+no row. Deletion by policy and coalescing can also produce this result.
+Use the business key and processing revision for coalesced tasks.
 
 ### Observability (`api.observer`)
 

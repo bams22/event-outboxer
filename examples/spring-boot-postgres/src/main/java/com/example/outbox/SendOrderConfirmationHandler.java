@@ -15,17 +15,23 @@ import io.github.bams22.outboxer.api.handle.EventOutcome;
 import io.github.bams22.outboxer.domain.EventType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Handler for {@link SendOrderConfirmationPayload}. In production this is where you would call
- * your SMTP gateway or message broker. The body is deliberately idempotent: re-sending the same
- * order confirmation is safe (the receiver dedupes by {@code orderId}).
+ * Records a confirmation request once per event. The marker and the request commit together.
+ * If the worker exits after commit but before finalization, the next delivery finds the marker.
  */
 @Component
 public class SendOrderConfirmationHandler implements EventHandler<SendOrderConfirmationPayload> {
 
   private static final Logger log = LoggerFactory.getLogger(SendOrderConfirmationHandler.class);
+  private final JdbcClient jdbc;
+
+  public SendOrderConfirmationHandler(JdbcClient jdbc) {
+    this.jdbc = jdbc;
+  }
 
   @Override
   public EventType<SendOrderConfirmationPayload> type() {
@@ -42,14 +48,32 @@ public class SendOrderConfirmationHandler implements EventHandler<SendOrderConfi
   }
 
   @Override
+  @Transactional
   public EventOutcome handle(EventContext ctx, SendOrderConfirmationPayload payload) {
-    log.info(
-        "sending confirmation for order {} to {} (attempt {})",
-        payload.orderId(),
-        payload.email(),
-        ctx.attempt());
-    // In a real app: call SMTP / message broker / CRM.
-    // Throw on transient errors; return Fail for permanent ones.
+    int inserted =
+        jdbc.sql(
+                """
+                INSERT INTO handled_confirmations (event_id) VALUES (:eventId)
+                ON CONFLICT (event_id) DO NOTHING
+                """)
+            .param("eventId", ctx.eventId())
+            .update();
+    if (inserted == 0) {
+      return EventOutcome.skip("confirmation already recorded for this event");
+    }
+
+    // Let a failed insert roll back the marker so a retry can do the work.
+    jdbc.sql(
+            """
+            INSERT INTO confirmation_requests (event_id, order_id, email, total_cents)
+            VALUES (:eventId, :orderId, :email, :totalCents)
+            """)
+        .param("eventId", ctx.eventId())
+        .param("orderId", payload.orderId())
+        .param("email", payload.email())
+        .param("totalCents", payload.totalCents())
+        .update();
+    log.info("queued confirmation for order {} (attempt {})", payload.orderId(), ctx.attempt());
     return EventOutcome.success();
   }
 }

@@ -46,7 +46,7 @@ import java.util.UUID;
  * Implementations must be thread-safe. The engine calls every method concurrently from multiple
  * per-type pollers and maintenance tasks.
  */
-public interface EventStore {
+public interface EventStore extends EventFinalizer {
 
     /**
      * Insert a single pending event. Participates in the caller's transaction via the {@link
@@ -87,9 +87,10 @@ public interface EventStore {
      *   <li>Rows are picked and returned in priority-desc then {@code runAt}-asc order.
      *   <li><b>Coalescing (ADR-0037).</b> Of the eligible rows sharing a {@code (eventType,
      *       dedupKey)} exactly one — the best by the same order — is claimed and returned as the
-     *       representative. Every other eligible row of that key, inside the batch and beyond it,
-     *       is removed (archived first when archiving is on) and listed with its id and trace
-     *       context in the representative's {@link ClaimedEvent#coalesced()}. A row that is not
+     *       representative. Other eligible rows of that key, inside the batch and beyond it,
+     *       are removed up to the adapter's sweep limit and listed once with id and trace
+     *       context in the representative's {@link ClaimedEvent#coalesced()}. Excess duplicates
+     *       stay PENDING even if they were selected as candidates. A row that is not
      *       eligible is never swept: a deferred twin (future {@code runAt}) is a separate intent,
      *       an uncommitted twin is invisible and runs on its own once committed, and a twin taken
      *       by a concurrent claim runs there. Redundant runs are allowed (ADR-0015); silent loss is
@@ -119,29 +120,23 @@ public interface EventStore {
     List<ClaimedEvent> claim(ClaimRequest request);
 
     /**
-     * Finalize a successful handler run: delete the row from the active store (or move it to the
-     * archive table if the archive feature is enabled — see ADR-0008).
-     *
-     * <p>Guarded by {@code WHERE id = :id AND version = :claimedVersion AND claimed_by =
-     * :workerId}. Returns {@code false} if the row was already taken over by orphan recovery or
-     * another force-reclaim.
-     *
-     * @throws EventStoreException if the SQL fails
+     * {@inheritDoc}
      */
+    @Override
     boolean markProcessed(UUID id, WorkerId workerId, long claimedVersion);
 
     /**
-     * Finalize a failed handler run scheduled for retry: update the row back to {@code PENDING},
-     * clear {@code claimed_by}/{@code claimed_at}, bump {@code attempts} and {@code version},
-     * record {@code reason} and the new {@code runAt}.
-     *
-     * <p>Guarded by {@code WHERE id = :id AND version = :claimedVersion AND claimed_by =
-     * :workerId}.
-     *
-     * @throws EventStoreException if the SQL fails
+     * {@inheritDoc}
      */
+    @Override
     boolean markForRetry(
             UUID id, WorkerId workerId, long claimedVersion, String reason, Instant runAt);
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    boolean markDisabled(UUID id, WorkerId workerId, long claimedVersion, String reason);
 
     /**
      * Batch form of {@link #markProcessed(UUID, WorkerId, long)}: finalize several successful runs
@@ -222,18 +217,6 @@ public interface EventStore {
     }
 
     /**
-     * Finalize a run that exhausted its retry budget or returned explicit {@code Fail}: update the
-     * row to {@code DISABLED}, clear {@code claimed_by}/{@code claimed_at}, bump {@code version},
-     * record {@code reason}.
-     *
-     * <p>Guarded by {@code WHERE id = :id AND version = :claimedVersion AND claimed_by =
-     * :workerId}.
-     *
-     * @throws EventStoreException if the SQL fails
-     */
-    boolean markDisabled(UUID id, WorkerId workerId, long claimedVersion, String reason);
-
-    /**
      * Return a claimed event to {@code PENDING} <em>without</em> incrementing {@code attempts}.
      * Used when the engine could not run the handler at all — the business-key lock was busy, the
      * handler executor rejected the dispatch, no handler is registered for the type, or a finalize
@@ -295,6 +278,15 @@ public interface EventStore {
     int sweepStale(java.time.Duration olderThan, int limit);
 
     /**
+     * Optional two-phase recovery. A blocking store should supply this capability to keep JDBC
+     * calls outside the engine's dispatch-registration monitor. Older stores retain the
+     * synchronized {@link #sweepStaleOwned} path.
+     */
+    default Optional<LocalClaimRecovery> localClaimRecovery() {
+        return Optional.empty();
+    }
+
+    /**
      * Recover abandoned claims belonging only to this worker, excluding locally queued/running
      * ids. Never sweep a peer using this worker's timeout. Adapters must implement this operation
      * atomically; the conservative default disables this safety net for older adapters.
@@ -310,9 +302,8 @@ public interface EventStore {
      * claimed_by}/{@code claimed_at}, sets {@code run_at} to {@code now} so the events are
      * immediately eligible again. Returns the number of rows reclaimed.
      *
-     * <p>The PostgreSQL adapter pairs this with {@link WorkerRegistry#removeDead(List)} inside the
-     * same transaction so that a crash between the two cannot leak orphan references to dead
-     * workers (see STORAGE.md §Key queries / orphan recovery).
+     * <p>Used in the portable recovery path. Co-located adapters can perform coordinated
+     * recovery via {@link WorkerRegistry#recoverOrphans} instead.
      *
      * @throws EventStoreException if the SQL fails
      */

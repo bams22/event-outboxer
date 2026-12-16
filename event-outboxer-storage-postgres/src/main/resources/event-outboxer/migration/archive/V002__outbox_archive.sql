@@ -7,7 +7,7 @@
 -- set by the starter from event-outboxer.storage.schema (default:
 -- event_outboxer).
 
-CREATE TABLE ${eventOutboxerSchema}.event_archive (
+CREATE TABLE IF NOT EXISTS ${eventOutboxerSchema}.event_archive (
     id               UUID         PRIMARY KEY,
     event_type       VARCHAR(128) NOT NULL,
     payload          JSONB        NOT NULL,
@@ -22,7 +22,7 @@ CREATE TABLE ${eventOutboxerSchema}.event_archive (
     archived_by      VARCHAR(64)  NOT NULL
 );
 
-CREATE INDEX idx_archive_archived_at ON ${eventOutboxerSchema}.event_archive (archived_at);
+CREATE INDEX IF NOT EXISTS idx_archive_archived_at ON ${eventOutboxerSchema}.event_archive (archived_at);
 
-CREATE INDEX idx_archive_event_type_created_at
+CREATE INDEX IF NOT EXISTS idx_archive_event_type_created_at
     ON ${eventOutboxerSchema}.event_archive (event_type, created_at);

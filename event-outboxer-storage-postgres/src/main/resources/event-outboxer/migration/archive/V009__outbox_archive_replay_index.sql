@@ -9,5 +9,5 @@
 -- scan. The trailing id makes the keyset predicate and the ORDER BY tie-break
 -- index-resolvable too, so a cursor-driven sweep stays O(limit) per batch.
 
-CREATE INDEX idx_archive_event_type_archived_at
+CREATE INDEX IF NOT EXISTS idx_archive_event_type_archived_at
     ON ${eventOutboxerSchema}.event_archive (event_type, archived_at, id);

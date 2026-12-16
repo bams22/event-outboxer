@@ -22,21 +22,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Phase-2 fleet: one JVM per worker, forked from this JVM with the same code — the exec jar when
  * running from it, the current class path otherwise — and told what to do through a {@link
  * WorkerSpec} file. Each worker writes its output to {@code <workDir>/<id>.log} and creates {@code
- * <workDir>/<id>.ready} once its context is up.
+ * <workDir>/<id>.ready} before its engine starts. The driver releases the group together through
+ * stdin and waits for each {@code <workDir>/<id>.started} acknowledgement.
  *
  * <p>{@link #kill} is {@code SIGKILL}; {@link #close} is {@code SIGTERM} followed by a bounded wait
  * for the graceful stop, then {@code SIGKILL} for stragglers.
  */
+@Slf4j
 final class ForkedFleet implements WorkerFleet {
 
-    private static final Logger log = LoggerFactory.getLogger(ForkedFleet.class);
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration STOP_TIMEOUT = Duration.ofSeconds(45);
     private static final String BOOT_LAUNCHER =
@@ -59,18 +59,32 @@ final class ForkedFleet implements WorkerFleet {
     public synchronized List<String> start(int count) {
         List<String> ids = new ArrayList<>();
         Map<String, Path> readyFiles = new LinkedHashMap<>();
+        Map<String, Path> startedFiles = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
             String id = OutboxerTarget.WORKER_ID_PREFIX + next++;
             Path spec = env.workDir().resolve(id + ".json");
             Path ready = env.workDir().resolve(id + ".ready");
             Path logFile = env.workDir().resolve(id + ".log");
-            new WorkerSpec(env.database(), env.redisUri(), env.scenario(), id, ready.toString())
-                    .write(spec);
+            WorkerSpec worker =
+                    new WorkerSpec(
+                            env.database(), env.redisUri(), env.scenario(), id, ready.toString());
+            worker.write(spec);
             workers.put(id, launch(spec, logFile));
             readyFiles.put(id, ready);
+            startedFiles.put(id, worker.startedFile());
             ids.add(id);
         }
         awaitReady(readyFiles);
+        for (String id : ids) {
+            try {
+                var input = workers.get(id).getOutputStream();
+                input.write(WorkerProcess.START);
+                input.flush();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Cannot start worker " + id, e);
+            }
+        }
+        awaitReady(startedFiles);
         return ids;
     }
 
@@ -86,13 +100,20 @@ final class ForkedFleet implements WorkerFleet {
             if (killed.size() == count) {
                 break;
             }
-            Process p = workers.remove(id);
+            Process p = workers.get(id);
+            if (!p.isAlive()) {
+                throw new IllegalStateException("Worker " + id + " exited before SIGKILL");
+            }
             p.destroyForcibly();
             try {
-                p.waitFor(10, TimeUnit.SECONDS);
+                if (!p.waitFor(Duration.ofSeconds(10))) {
+                    throw new IllegalStateException("Worker " + id + " survived SIGKILL");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted waiting for SIGKILL of " + id, e);
             }
+            workers.remove(id);
             log.info("SIGKILL {} (pid {})", id, p.pid());
             killed.add(id);
         }

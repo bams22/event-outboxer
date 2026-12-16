@@ -43,7 +43,9 @@ public final class ReportWriter {
                         .enable(SerializationFeature.INDENT_OUTPUT);
     }
 
-    /** Writes {@code <dir>/<scenario>-<utc stamp>.json} and returns its path. */
+    /**
+     * Writes {@code <dir>/<scenario>-<utc stamp>.json} and returns its path.
+     */
     public Path writeJson(BenchmarkReport report, Path dir) {
         Objects.requireNonNull(report, "report must not be null");
         Objects.requireNonNull(dir, "dir must not be null");
@@ -62,7 +64,9 @@ public final class ReportWriter {
         }
     }
 
-    /** Prints the human summary: one line per phase, the verdict last. */
+    /**
+     * Prints the human summary with one line per phase and the verdict last.
+     */
     public void printSummary(BenchmarkReport report, PrintStream out) {
         Scenario s = report.scenario();
         out.printf(
@@ -192,6 +196,9 @@ public final class ReportWriter {
                     c.progress(),
                     c.workerIds(),
                     c.details());
+        }
+        if (!report.chaosCompleted()) {
+            out.println("chaos        INCOMPLETE (expected faults during drain) " + s.chaos());
         }
         var inv = report.invariants();
         out.printf(

@@ -186,10 +186,13 @@ See [ADR-0016](adr/0016-maven-module-structure.md).
 | `OutboxEngine` | Facade — lifecycle management |
 | `Poller` (per type) | Background polling loop driven by `PollStrategy` |
 | `PollStrategy` | One claim iteration (`LockAndFetchStrategy` / `FetchThenLockStrategy`) |
-| `HandlerDispatcher` (per type) | Bridge between poller and executor, full processing lifecycle |
+| `HandlerDispatcher` | Coordinates dispatch for the per-type executors |
+| `DispatchLocks` | Per-key acquisition, contention, interrupted waits and release |
+| `AttemptFinalizer` | Routes outcomes through failure policy, guarded writes and listener callbacks |
+| `GroupCommitFinalizer` | Batches compatible writes through the narrow `EventFinalizer` port |
 | `InFlightRegistry` | In-memory registry of events being processed (for the watchdog), plus the abandoned set of force-reclaimed dispatches whose thread never returned |
 | `HeartbeatTask` | Periodic `workerRegistry.heartbeat()` |
-| `OrphanRecoveryTask` | `findDead + reclaimOrphans + removeDead` |
+| `OrphanRecoveryTask` | Coordinated PostgreSQL recovery or portable find, reclaim and remove |
 | `WatchdogTask` | Force-reclaim stuck handlers after `handlerMaxRuntime`, interrupt them, report threads that never return |
 | `EventHandlerResolver` | Resolves handlers by eventType |
 | `DefaultOutboxEventPublisher` | Default publisher implementation |
@@ -282,9 +285,12 @@ For each claimedEvent:
         │            afterDoneCallback → possibly wake the poller
 ```
 
-### 3. Maintenance flows (shared `maintenanceExecutor`, 2–3 threads)
+### 3. Maintenance flows
 
-#### HeartbeatTask (every 30s by default)
+A dedicated executor runs the heartbeat. Three threads handle the other
+maintenance tasks. Each task records its duration and outcome.
+
+#### HeartbeatTask (every 5 seconds by default)
 ```
 WorkerRegistry.heartbeat(workerId)
     │
@@ -292,41 +298,29 @@ WorkerRegistry.heartbeat(workerId)
   UPDATE event_outboxer.workers SET last_heartbeat = now() WHERE worker_id = ?
 ```
 
-#### OrphanRecoveryTask (every minute)
-```
-1. WorkerRegistry.findDead(deadThreshold=90s, limit)
-     ↓
-   SELECT worker_id FROM event_outboxer.workers
-   WHERE last_heartbeat < now() - 90s AND graceful_stop=FALSE
-   FOR UPDATE SKIP LOCKED LIMIT ?
+#### OrphanRecoveryTask (every 30 seconds by default)
 
-2. EventStore.reclaimOrphans(deadWorkerIds)
-     ↓
-   UPDATE event_outboxer.events
-   SET status='PENDING', attempts=attempts+1, claimed_by=NULL, version=version+1,
-       last_fail_reason='orphan-recovered: worker X'
-   WHERE status='PROCESSING' AND claimed_by = ANY(deadWorkerIds)
+PostgreSQL store and registry instances sharing a connection supplier and
+schema run one coordinated recovery statement. It locks expired or
+gracefully stopped workers, removes them and releases their visible
+claims. A separate bounded set covers aged claims whose worker was
+already missing at the start of the statement. Every release increments
+attempts and version. See [storage](STORAGE.md#orphan-recovery).
 
-3. WorkerRegistry.removeDead(deadWorkerIds)
-     ↓
-   DELETE FROM event_outboxer.workers WHERE worker_id = ANY(deadWorkerIds)
-
-4. Listener.onOrphansReclaimed(deadWorkerIds, eventCount)
-```
-
-All three steps run in one adapter transaction.
+Other adapter combinations use the portable `findDead`,
+`reclaimOrphans`, `removeDead` sequence. Each step can commit independently.
 
 #### WatchdogTask (every watchdog-interval)
 ```
 InFlightRegistry.snapshot()
     │
     ▼
-For each inflight e where (now - e.claimedAt) > handlerMaxRuntime(e.eventType):
-    EventStore.forceReclaim(id, claimedVersion, workerId, "stuck: exceeded handlerMaxRuntime")
+For each inflight e where (now - e.startedAt) > handlerMaxRuntime(e.eventType):
+    EventStore.forceReclaim(id, workerId, claimedVersion, now)
         │
         ▼
       UPDATE event_outboxer.events
-      SET status='PENDING', attempts=attempts+1, claimed_by=NULL, version=version+1
+      SET status='PENDING', attempts=attempts+1, claimed_by=NULL, claimed_at=NULL, version=version+1
       WHERE id=? AND claimed_by=? AND version=? AND status='PROCESSING'
         │
         ▼
@@ -404,8 +398,8 @@ only truth the publishing and the processing replica share:
 
   `ABSENT` means exactly that: processed with the archive off, never
   committed, purged by retention, or an unknown id — the library cannot
-  tell which. Turn on `event-outboxer.storage.archive-enabled` when
-  you need an authoritative "done" for arbitrary ids.
+  tell which. An archive row records removal, including failure-policy
+  deletion and coalescing.
 
 - `await(id, timeout[, pollInterval])` — polls the row by primary key
   (default every 200 ms) and returns a sealed `AwaitResult`:
@@ -457,8 +451,10 @@ timeouts in seconds, not minutes.
 **Results go through your own table.** The outbox stores no handler
 return value — at-least-once means a handler may run twice
 (ADR-0015). Have the handler write its outcome into an application
-table, inside its own transaction, keyed by `EventContext.eventId()`;
-`Completed` is the signal to read it:
+table, inside its own transaction, keyed by `EventContext.eventId()`.
+Verify the result in that table. A coalesced id can return `Completed`
+before its representative runs or even if that representative eventually
+fails. For coalescing, check the business key and processed revision.
 
 ```java
 public EventOutcome handle(EventContext ctx, OrderPlaced payload) {
@@ -488,19 +484,16 @@ Graceful shutdown (see §SmartLifecycle phases for the full sequence):
   2. wait for in-flight handlers (up to shutdown-timeout), then
      interrupt whatever is still running
 
-  3. UPDATE event_outboxer.events SET status = PENDING, claimed_by = NULL ...
-     WHERE claimed_by = ? AND status = PROCESSING
-     ← unfinished claims go back without burning an attempt
+  3. stop heartbeat and maintenance after draining handlers
 
-  4. UPDATE event_outboxer.workers SET graceful_stop = TRUE
-     ← signal to orphan detection: "don't touch me"
-     ← heartbeat kept running until here, so peers never saw us as dead
+  4. release remaining claims to PENDING without consuming a retry
 
-  5. stop the maintenance executor (heartbeat / orphan-recovery / watchdog)
+  5. mark graceful_stop so peers can recover leftovers immediately
 
-  6. DELETE FROM event_outboxer.workers WHERE worker_id = ?
-     ← skipped if step 3 failed: the graceful_stop row then stays so a
-       peer reclaims the leftovers and removes it
+  6. deregister only after successful release
+     Storage cleanup has a separate shutdown-timeout budget. If it
+     stalls, peers can recover from the last heartbeat. The engine rejects a
+     restart until old pollers, maintenance and cleanup have exited.
 
 Crash:
   DELETE does not execute → the row remains with a stale last_heartbeat
@@ -564,7 +557,7 @@ RETURNING e.*;
 ### Scenario 1: worker killed with SIGKILL
 
 1. `last_heartbeat` in `event_outboxer.workers` becomes stale.
-2. After `deadThreshold` (default 90s), `OrphanRecoveryTask` on another
+2. After `deadThreshold` (default 30s), `OrphanRecoveryTask` on another
    instance marks the worker as dead.
 3. The worker's events are returned to PENDING with `attempts++`.
 4. Another worker (or the restarted one) picks them up.
@@ -572,26 +565,26 @@ RETURNING e.*;
 ### Scenario 2: handler hangs (deadlock / infinite loop)
 
 1. The worker is alive, heartbeats keep going.
-2. `WatchdogTask` sees that `now - claimedAt > handlerMaxRuntime(eventType)`.
+2. `WatchdogTask` sees that `now - startedAt > handlerMaxRuntime(eventType)`.
 3. `EventStore.forceReclaim()` returns the event to PENDING.
 4. The event is claimed again (possibly by another thread on the same JVM).
-5. The hung thread remains in the JVM (physical leak — unavoidable in Java
-   without a safe-kill API). Metric: `event_outboxer.workers.leaked`.
+5. If the thread ignores the watchdog interrupt or interruption is
+   disabled, it occupies a slot until it returns. The engine reports
+   the abandoned handler after the configured grace period.
 
-### Scenario 3: handler threw a Throwable (including Error)
+### Scenario 3: handler throws a runtime exception
 
-1. `try { ... } catch (Throwable t) { ... } finally { unregister }` in the
-   worker code.
-2. The `FailureHandler` chain makes a decision: Retry / Disable / Delete.
-3. The event state is updated; the event is removed from `InFlightRegistry`.
+1. The dispatcher reports the error and creates a retry outcome.
+2. The failure policy chooses retry, disable or delete.
+3. Finalization checks the attempt version and owner. Cleanup unregisters
+   the dispatch even if the storage call fails.
 
-### Scenario 4: maintenance task itself crashed
+### Scenario 4: a maintenance run fails
 
-1. Heartbeats stop.
-2. Spring Boot's `HealthIndicator` flips to DOWN.
-3. Kubernetes liveness probe → pod restart.
-4. All in-flight events are later picked up by orphan recovery on another
-   instance.
+A runtime exception marks that run as failed. The scheduler retries at
+the next interval. Slow recovery does not occupy the heartbeat executor.
+If heartbeats stop reaching storage for the dead threshold, peers can
+reclaim the worker's events.
 
 ---
 
@@ -656,29 +649,19 @@ The internal order of the stop sequence — executed by
      interrupt-stuck-handler flag governs the watchdog only, not the
      shutdown drain.
 
-3. EventStore.releaseClaimed(workerId)
-   → every row still PROCESSING under this worker (dropped from the
-     queue or interrupted by the drain) goes back to PENDING WITHOUT
-     incrementing attempts. Nothing waits for orphan recovery: the
-     events become claimable by peers immediately.
-   → if this statement fails, the worker row is kept (flagged
-     graceful_stop) so a peer's orphan recovery reclaims the leftovers
-     — the row must outlive its claims.
+3. MaintenanceScheduler.stop(timeout)
+   → stop heartbeat and maintenance executors against one deadline
+   → request interruption if the deadline expires
 
-4. WorkerRegistry.markGracefulStop(workerId)
-   → signal to peer replicas' orphan-recovery: "don't reclaim me,
-     I'm shutting down cleanly" (graceful_stop=TRUE excludes the row
-     from the findDead partial index; see ADR-0005).
-   → fire OutboxListener.onWorkerGracefulStop.
+4. EventStore.releaseClaimed(workerId, now)
+   → release queued or interrupted work to PENDING without consuming a retry
 
-5. MaintenanceScheduler.stop(timeout)
-   → shutdown() + awaitTermination on the ScheduledExecutorService
-     that drives heartbeat / orphan-recovery / watchdog tasks;
-     shutdownNow() if the timeout is exceeded.
+5. WorkerRegistry.markGracefulStop(workerId)
+   → let peers reclaim leftover work without waiting for heartbeat expiry
+   → fire OutboxListener.onWorkerGracefulStop on success
 
-6. WorkerRegistry.deregister(workerId)   (skipped when step 3 failed)
-   → DELETE FROM event_outboxer.workers WHERE worker_id = ?
-   → fire OutboxListener.onWorkerDeregistered.
+6. WorkerRegistry.deregister(workerId)   (skipped when step 4 failed)
+   → delete the worker record and fire OutboxListener.onWorkerDeregistered
 
 7. state = STOPPED
 ```
@@ -696,13 +679,12 @@ The default `shutdown-timeout` is 30 seconds, tuned via
 legitimately run longer than 30 s, raise it — the alternative
 (`shutdownNow()` plus redelivery) is correct but wastes work.
 
-`shutdown-timeout` is not a single budget for the whole sequence: it
-bounds the poller join (step 1), the handler drain (step 2) and the
-maintenance stop (step 5) separately. Pollers and maintenance threads
-react to `interrupt()` immediately, so the observed stop time is
-normally ≈ the drain time, but the worst case is roughly
-**3 × shutdown-timeout**. Size the orchestrator's grace period
-(`terminationGracePeriodSeconds` on k8s) accordingly.
+Allow a separate `shutdown-timeout` for joining pollers, draining handlers,
+stopping maintenance and waiting for storage cleanup (steps 4–6 together).
+If cleanup times out, the engine interrupts it and returns. Peers can
+recover remaining work after heartbeat expiry. Set pool and JDBC timeouts
+to limit calls that continue after interruption. Allow for all four phases
+and scheduling overhead in the orchestrator's grace period.
 
 #### Ordering with Spring Boot's web graceful shutdown
 
@@ -719,10 +701,8 @@ phase `SmartLifecycle.DEFAULT_PHASE - 1024` — far above the engine's
 
 `spring.lifecycle.timeout-per-shutdown-phase` does not cut the engine
 short: `OutboxSmartLifecycle.stop(Runnable)` runs `OutboxEngine.stop()`
-synchronously on the calling thread. The total shutdown time is
-therefore the web drain plus the outbox drain — budget the grace
-period as `timeout-per-shutdown-phase + shutdown-timeout` (plus the
-worst-case margin above).
+synchronously on the calling thread. Allow for the web drain and the engine phases above when setting the
+termination grace period.
 
 Readiness: `/actuator/health/outbox` reports `DOWN` as soon as the
 engine leaves RUNNING; it affects `/actuator/health/readiness` only
@@ -780,11 +760,11 @@ other) has been a real source of bugs.
 |---|---|---|
 | Transaction participation | `TransactionContext` SPI — caller wires the implementation | `SpringTransactionContext` + `TransactionAwareDataSourceProxy` auto-wired |
 | Poller | raw `Thread` per event type (`Poller.java`) | inherited from core |
-| Maintenance (heartbeat / orphan / watchdog / crash-check) | `ScheduledExecutorService` owned by `MaintenanceScheduler` | inherited from core |
+| Maintenance (heartbeat / orphan / watchdog / crash-check) | Dedicated heartbeat executor and shared maintenance executor | inherited from core |
 | Handler executor shape | `Function<EventTypeConfig, ExecutorService>` supplied to `OutboxEngineBuilder` | `HandlerExecutorFactory.platform()` / `.virtual()` picked by `event-outboxer.handler-executor.type`; Spring `ThreadPoolTaskExecutor` exposed as `ExecutorService` via `SpringTaskExecutorAdapter` |
 | Context propagation (MDC / Observation / Security) | none built-in — caller decorates their own `Executor` | `ContextPropagatingTaskDecorator` default; user can swap via `@Bean TaskDecorator` |
 | Failure-chain default | `FailureHandlers.defaults()` = `Log → MaxRetries → ExponentialBackoff` | identical when `event-types.*.failure.*` is unset; otherwise the starter builds the chain from YAML through the same `FailureHandlers.builder()` (thin merge, ADR-0030) — never re-wraps a user bean |
-| Retry / disable / delete listener emission | `HandlerDispatcher` fires listener callbacks after storage commit | identical — starter adds no second emission path (see [ADR-0007](adr/0007-failure-handler-chain-of-responsibility.md) §Q25) |
+| Retry / disable / delete listener emission | `AttemptFinalizer` fires listener callbacks after a successful guarded write | identical — starter adds no second emission path (see [ADR-0007](adr/0007-failure-handler-chain-of-responsibility.md) §Q25) |
 | `LoggingOutboxListener` | auto-added by `OutboxEngineBuilder` (plain-Java default) | explicitly opted out (`includeLoggingListener(false)`) to avoid double-logging with the engine's own SLF4J calls |
 | `MicrometerOutboxListener` | separate module; caller registers manually | auto-registered by `MicrometerAutoConfiguration` when Micrometer is on the classpath |
 | Trace continuity publish → handle (`OutboxTracer`, ADR-0023) | NOOP by default; caller wires an adapter via `builder.tracer(new OtelOutboxTracer(otel))` | auto-detected: `MicrometerTracingAutoConfiguration` (Boot `Tracer`+`Propagator` beans) wins over `OtelTracingAutoConfiguration` (`OpenTelemetry` bean or `GlobalOpenTelemetry`); switch: `event-outboxer.tracing.enabled`; [per-type propagation](CONFIGURATION.md#per-event-tracing) selects a child or linked root at publication |
@@ -817,12 +797,15 @@ belong to the core; the starter only wires, it never adds behaviour.
 - [Architecture Decision Records](adr/README.md)
 
 
-## Claim recovery and delivery boundaries (0.10)
+## Claim recovery and delivery boundaries (0.11)
 
 The executor budget bounds prefetch. Queued claims and running dispatches are tracked separately;
 watchdog runtime begins at dispatch, not at claim. The stale sweeper only recovers abandoned claims
-owned by this worker and excludes both sets under the registry monitor. It never applies local
-timeouts to peer workers. Orphan recovery remains responsible for dead peers.
+owned by this worker. PostgreSQL selects candidates outside the registry monitor.
+The registry rechecks both sets and reserves the remaining attempts by id, owner and
+version. A dispatch waits only for its own reservation. After the guarded update or
+a database error it verifies ownership. The single-phase SPI retains its serialized
+fallback. Orphan recovery handles dead peers.
 
 Before user code runs, `EventStore.ownsClaim` verifies worker/version/status; PostgreSQL uses a
 primary-key metadata lookup, adding one read per dispatch without loading the payload. This avoids

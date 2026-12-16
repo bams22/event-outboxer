@@ -73,6 +73,13 @@ class InMemoryStarterPublishOnlyTest {
                                 .value())
                 .isEqualTo(1.0);
         assertThat(meterRegistry.find("event_outboxer.events.backlog").gauges()).isEmpty();
+        assertThat(engine.pendingTypes())
+                .singleElement()
+                .satisfies(
+                        type -> {
+                            assertThat(type.eventType()).isEqualTo("ORDER");
+                            assertThat(type.hasLocalPoller()).isFalse();
+                        });
     }
 
     @SpringBootConfiguration

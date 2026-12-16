@@ -18,8 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.IntSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Periodic retention pass over the archive table and the accumulated {@code DISABLED} rows
@@ -33,9 +32,8 @@ import org.slf4j.LoggerFactory;
  * ran — and any partial progress was reported through {@code onRetentionPurged} — the first failure
  * propagates so the {@link MaintenanceScheduler} wrapper reports the run as failed.
  */
+@Slf4j
 public final class RetentionTask implements Runnable {
-
-    private static final Logger log = LoggerFactory.getLogger(RetentionTask.class);
 
     private final OutboxAdmin admin;
     private final OutboxListener listener;

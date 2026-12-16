@@ -73,15 +73,15 @@ public final class EventRows {
 
     /**
      * The part of an {@code events} row the archive keeps: {@link #IMMUTABLE_COLUMNS} plus the
-     * lifecycle state worth auditing. Both archive INSERTs select exactly this list from the row
-     * they delete, followed by {@code archived_at} and {@code archived_by}.
+     * lifecycle state needed for audit and replay. Every archive INSERT copies the deleted row's
+     * version so a later claim cannot reuse one held by an old attempt (ADR-0033).
      */
     public static final String ARCHIVE_COPY_COLUMNS =
-            IMMUTABLE_COLUMNS + ", attempts, created_at, run_at, last_fail_reason";
+            IMMUTABLE_COLUMNS + ", attempts, created_at, run_at, version, last_fail_reason";
 
     /**
-     * Every column of an {@code event_archive} row — the target list of both archive INSERTs and
-     * the shape {@link #readArchived(ResultSet)} expects.
+     * Every column of an {@code event_archive} row. The version is internal to replay and is
+     * omitted by {@link #readArchived(ResultSet)}.
      */
     public static final String ARCHIVE_COLUMNS =
             ARCHIVE_COPY_COLUMNS + ", archived_at, archived_by";

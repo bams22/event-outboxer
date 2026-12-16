@@ -28,7 +28,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
  */
 public final class PostgresTestEnvironment {
 
-    /** Must match the default in {@code PostgresStorageProperties.defaults()}. */
+    /**
+     * Must match the default in {@code PostgresStorageProperties.defaults()}.
+     */
     public static final String SCHEMA = "event_outboxer";
 
     private static final PostgreSQLContainer<?> CONTAINER;
@@ -69,7 +71,7 @@ public final class PostgresTestEnvironment {
 
     /**
      * Simple {@link ConnectionSupplier} that leases a pool connection per call and closes it on
-     * release. The tests never span multiple statements under a single tx, so this is enough.
+     * release.
      */
     public static ConnectionSupplier connectionSupplier() {
         return new ConnectionSupplier() {
@@ -87,7 +89,26 @@ public final class PostgresTestEnvironment {
         };
     }
 
-    /** Wipe outbox tables between tests for isolation. */
+    /**
+     * Shares one test-owned connection across calls in a transaction.
+     */
+    static ConnectionSupplier connectionSupplier(Connection connection) {
+        return new ConnectionSupplier() {
+            @Override
+            public Connection get() {
+                return connection;
+            }
+
+            @Override
+            public void release(Connection ignored) {
+                // The caller owns the transaction and connection.
+            }
+        };
+    }
+
+    /**
+     * Wipe outbox tables between tests for isolation.
+     */
     public static void truncate() {
         try (Connection conn = DATA_SOURCE.getConnection();
                 Statement st = conn.createStatement()) {

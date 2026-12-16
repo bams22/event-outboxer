@@ -19,9 +19,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Owns a dedicated heartbeat executor and a three-thread maintenance executor that ticks
@@ -38,9 +37,8 @@ import org.slf4j.LoggerFactory;
  * <p><b>Construction.</b> {@code MaintenanceScheduler.builder()} — see the constructor for required
  * collaborators and defaults.
  */
+@Slf4j
 public final class MaintenanceScheduler {
-
-    private static final Logger log = LoggerFactory.getLogger(MaintenanceScheduler.class);
 
     private final HeartbeatTask heartbeat;
     private final OrphanRecoveryTask orphanRecovery;
@@ -84,11 +82,22 @@ public final class MaintenanceScheduler {
         this.listener = listener != null ? listener : OutboxListener.NOOP;
     }
 
-    /** Start ticking. Must be called exactly once. */
+    /**
+     * True before the first start and after all tasks from the previous run have exited.
+     */
+    public synchronized boolean isTerminated() {
+        return (executor == null || executor.isTerminated())
+                && (heartbeatExecutor == null || heartbeatExecutor.isTerminated());
+    }
+
+    /**
+     * Start ticking once the previous executors have stopped.
+     */
     public synchronized void start() {
-        if (executor != null) {
-            throw new IllegalStateException("maintenance scheduler already started");
+        if (!isTerminated()) {
+            throw new IllegalStateException("previous maintenance tasks are still running");
         }
+        heartbeat.allowRegistration(true);
         executor =
                 Executors.newScheduledThreadPool(
                         3, new NamedThreadFactory("outbox-maintenance", true));
@@ -122,6 +131,7 @@ public final class MaintenanceScheduler {
         if (exec == null) {
             return;
         }
+        heartbeat.allowRegistration(false);
         ScheduledExecutorService heartbeats = heartbeatExecutor;
         if (heartbeats != null) heartbeats.shutdown();
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -145,8 +155,10 @@ public final class MaintenanceScheduler {
                     Thread.currentThread().interrupt();
                 }
             }
-            heartbeatExecutor = null;
-            executor = null;
+            // Keep references to timed-out tasks until they terminate, so a restart cannot
+            // run two generations of heartbeat or recovery at the same time.
+            if (heartbeats != null && heartbeats.isTerminated()) heartbeatExecutor = null;
+            if (exec.isTerminated()) executor = null;
         }
     }
 
@@ -163,6 +175,7 @@ public final class MaintenanceScheduler {
      * task's schedule.
      */
     private void runGuarded(String name, Runnable task) {
+        long started = System.nanoTime();
         MaintenanceRunInfo info;
         try {
             task.run();
@@ -172,7 +185,7 @@ public final class MaintenanceScheduler {
             info = new MaintenanceRunInfo(name, MaintenanceRunInfo.Result.FAILED, ex);
         }
         try {
-            listener.onMaintenanceRunCompleted(info);
+            listener.onMaintenanceRunCompleted(info, Duration.ofNanos(System.nanoTime() - started));
         } catch (RuntimeException ex) {
             log.warn(
                     "listener threw on maintenance run completion of task {}: {}",

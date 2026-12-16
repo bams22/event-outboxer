@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -45,8 +46,8 @@ final class WorkerBootstrap {
      * Boots a context. A worker ({@code publishOnly=false}) registers one handler per event type
      * writing into {@code ledger}; a publisher registers none.
      *
-     * @param shutdownHook whether the JVM shutdown hook closes the context (forked workers: yes, so
-     *     {@code SIGTERM} is a graceful stop; in-process: no, the fleet closes them)
+     * @param startBarrier optional fork rendezvous after bean initialization and before Spring
+     *     starts the engine's pollers
      */
     static ConfigurableApplicationContext boot(
             DatabaseCoordinates database,
@@ -55,15 +56,24 @@ final class WorkerBootstrap {
             String workerId,
             boolean publishOnly,
             @Nullable Ledger ledger,
-            boolean shutdownHook) {
+            @Nullable SmartInitializingSingleton startBarrier) {
         SpringApplicationBuilder builder =
                 new SpringApplicationBuilder(BenchWorkerConfiguration.class)
                         .web(WebApplicationType.NONE)
                         .bannerMode(Banner.Mode.OFF)
                         .logStartupInfo(false)
-                        .registerShutdownHook(shutdownHook)
+                        .registerShutdownHook(false)
                         .properties(
                                 properties(database, redisUri, scenario, workerId, publishOnly));
+        if (startBarrier != null) {
+            builder.initializers(
+                    ctx ->
+                            ((GenericApplicationContext) ctx)
+                                    .registerBean(
+                                            "benchStartBarrier",
+                                            SmartInitializingSingleton.class,
+                                            () -> startBarrier));
+        }
         // Every context, the publish-only one included: publish-only engines still run
         // maintenance (ADR-0029), so the publisher may be the one reclaiming orphans.
         builder.initializers(
@@ -93,7 +103,9 @@ final class WorkerBootstrap {
         return builder.run();
     }
 
-    /** The starter properties a scenario translates to, plus the scenario's own overrides last. */
+    /**
+     * The starter properties a scenario translates to, plus the scenario's own overrides last.
+     */
     static Map<String, Object> properties(
             DatabaseCoordinates database,
             @Nullable String redisUri,

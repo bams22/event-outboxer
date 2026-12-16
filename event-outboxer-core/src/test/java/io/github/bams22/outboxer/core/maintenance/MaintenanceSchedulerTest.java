@@ -10,6 +10,7 @@
 package io.github.bams22.outboxer.core.maintenance;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import io.github.bams22.outboxer.api.observer.MaintenanceRunInfo;
@@ -27,7 +28,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -55,6 +59,39 @@ class MaintenanceSchedulerTest {
         if (scheduler != null) {
             scheduler.stop(Duration.ofSeconds(5));
         }
+    }
+
+    @Test
+    void heartbeatReturningAfterShutdownCannotReregisterTheWorker() throws Exception {
+        var release = new CompletableFuture<Void>();
+        var entered = new CountDownLatch(1);
+        var registrations = new AtomicInteger();
+        var registry =
+                new ThrowingRegistry() {
+                    @Override
+                    public boolean heartbeat(WorkerId id, Instant at) {
+                        entered.countDown();
+                        release.join();
+                        return false;
+                    }
+
+                    @Override
+                    public void register(WorkerInfo info) {
+                        registrations.incrementAndGet();
+                    }
+                };
+        scheduler = scheduler(registry, runs::add);
+        scheduler.start();
+        try {
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            scheduler.stop(Duration.ofMillis(50));
+            assertThatThrownBy(scheduler::start).isInstanceOf(IllegalStateException.class);
+        } finally {
+            release.complete(null);
+        }
+        await().atMost(Duration.ofSeconds(2))
+                .until(() -> runs.stream().anyMatch(r -> r.task().equals("heartbeat")));
+        assertThat(registrations).hasValue(0);
     }
 
     @Test
@@ -120,8 +157,8 @@ class MaintenanceSchedulerTest {
 
     @Test
     void heartbeatContinuesWhenAllMaintenanceThreadsAreBlocked() throws Exception {
-        var blocked = new java.util.concurrent.CountDownLatch(3);
-        var release = new java.util.concurrent.CountDownLatch(1);
+        var blocked = new CountDownLatch(3);
+        var release = new CountDownLatch(1);
         var beats = new AtomicInteger();
         var registry = new InMemoryWorkerRegistry();
         registry.register(WORKER);
@@ -142,7 +179,7 @@ class MaintenanceSchedulerTest {
                         Duration.ofMillis(20));
         scheduler.start();
         try {
-            assertThat(blocked.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(blocked.await(5, TimeUnit.SECONDS)).isTrue();
             int before = beats.get();
             await().atMost(Duration.ofSeconds(2)).until(() -> beats.get() >= before + 3);
         } finally {
@@ -202,7 +239,7 @@ class MaintenanceSchedulerTest {
     }
 
     /** Registry whose heartbeat always fails, counting the attempts — simulates a DB outage. */
-    private static final class ThrowingRegistry implements WorkerRegistry {
+    private static class ThrowingRegistry implements WorkerRegistry {
         final AtomicInteger heartbeats = new AtomicInteger();
 
         @Override

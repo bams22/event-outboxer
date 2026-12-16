@@ -8,7 +8,9 @@
  *     https://www.apache.org/licenses/LICENSE-2.0
  */
 
-/** AssertJ-style fluent assertions over {@code EventStore} state. */
+/**
+ * Assertions over stored events and payload compatibility across releases.
+ */
 @NullMarked
 package io.github.bams22.outboxer.testkit.assertions;
 

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +43,62 @@ import org.junit.jupiter.api.Test;
 class GroupCommitEventStoreTest {
 
     private static final WorkerId WORKER = new WorkerId("gc-worker");
+
+    @Test
+    void twoAttemptsOfTheSameIdReceiveIndependentVerdicts() throws Exception {
+        UUID id = UUID.randomUUID();
+        CountDownLatch started = new CountDownLatch(1);
+        var unblock = new CompletableFuture<Void>();
+        var delegate =
+                new ForwardingEventStore(new InMemoryEventStore()) {
+                    @Override
+                    public Set<UUID> markProcessedAll(List<ProcessedMark> marks, WorkerId worker) {
+                        started.countDown();
+                        unblock.join();
+                        return marks.stream()
+                                        .anyMatch(m -> m.id().equals(id) && m.claimedVersion() == 3)
+                                ? Set.of(id)
+                                : Set.of();
+                    }
+                };
+        var store = new GroupCommitEventStore(delegate, WORKER, 128);
+        try (var exec = Executors.newVirtualThreadPerTaskExecutor()) {
+            var owner = exec.submit(() -> store.markProcessed(UUID.randomUUID(), WORKER, 1));
+            try {
+                assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                var waiting = new ConcurrentLinkedQueue<Thread>();
+                var old =
+                        exec.submit(
+                                () -> {
+                                    waiting.add(Thread.currentThread());
+                                    return store.markProcessed(id, WORKER, 1);
+                                });
+                var fresh =
+                        exec.submit(
+                                () -> {
+                                    waiting.add(Thread.currentThread());
+                                    return store.markProcessed(id, WORKER, 3);
+                                });
+                org.awaitility.Awaitility.await()
+                        .atMost(5, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        waiting.size() == 2
+                                                && waiting.stream()
+                                                        .allMatch(
+                                                                t ->
+                                                                        t.getState()
+                                                                                == Thread.State
+                                                                                        .WAITING));
+                unblock.complete(null);
+                assertThat(owner.get(5, TimeUnit.SECONDS)).isFalse();
+                assertThat(old.get(5, TimeUnit.SECONDS)).isFalse();
+                assertThat(fresh.get(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                unblock.complete(null);
+            }
+        }
+    }
 
     @Test
     @DisplayName(

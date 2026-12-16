@@ -57,9 +57,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * One run, end to end: database up, target open, publish, drain (with chaos), close, sample, grade,
@@ -76,9 +75,9 @@ import org.slf4j.LoggerFactory;
  * They are recorded as {@link ChaosEvent}s that the checker uses to attribute duplicates and the
  * storage check uses to discount leases nobody alive could release.
  */
+@Slf4j
 public final class BenchmarkRun {
 
-    private static final Logger log = LoggerFactory.getLogger(BenchmarkRun.class);
     private static final Duration STATS_SETTLE = Duration.ofMillis(500);
     private static final Duration DRAIN_POLL = Duration.ofMillis(100);
     private static final DateTimeFormatter WORK_STAMP =
@@ -184,6 +183,7 @@ public final class BenchmarkRun {
                         redis.metrics(redisBefore, scenario.events());
                 long totalHandlings = ledger.total();
                 List<Handling> handlings = ledger.snapshot();
+                chaos.replaceAll(event -> event.withLedgerProgress(handlings));
                 StorageState storage =
                         probe.storageState(
                                 eventsTable,
@@ -208,52 +208,53 @@ public final class BenchmarkRun {
                                 ? threads.getPeakThreadCount()
                                 : null;
                 ConcurrencyStats concurrency = ConcurrencyStats.of(handlings, peakPlatformThreads);
-                if (!invariants.passed() || !storage.clean() || !drain.drained) {
+                BenchmarkReport report =
+                        BenchmarkReport.builder()
+                                .target(target.name())
+                                .scenario(scenario)
+                                .environment(
+                                        environment(
+                                                db.origin(),
+                                                postgresVersion,
+                                                redis.origin(),
+                                                redis.serverVersion()))
+                                .startedAt(runStart)
+                                .finishedAt(Instant.now())
+                                .publish(
+                                        new BenchmarkReport.PublishMetrics(
+                                                scenario.events(),
+                                                publish.duration,
+                                                rate(scenario.events(), publish.duration),
+                                                LatencyStats.of(publish.latencyNanos)))
+                                .processing(
+                                        new BenchmarkReport.ProcessingMetrics(
+                                                drain.drained,
+                                                invariants.succeeded(),
+                                                totalHandlings,
+                                                processing.duration,
+                                                rate(invariants.succeeded(), processing.duration),
+                                                processing.endToEnd,
+                                                invariants.retries(),
+                                                concurrency))
+                                .database(
+                                        new BenchmarkReport.DatabaseMetrics(
+                                                writes,
+                                                (double) writes.total() / scenario.events(),
+                                                walBytes,
+                                                (double) walBytes / scenario.events(),
+                                                eventsBytesAfterPublish,
+                                                statements,
+                                                databaseCaveat(scenario, chaos)))
+                                .redis(redisMetrics)
+                                .invariants(invariants)
+                                .storage(storage)
+                                .chaos(chaos)
+                                .build();
+                if (!report.passed()) {
                     Path dump = LedgerDump.write(workDir.resolve("handlings.csv"), handlings);
-                    log.warn("Invariants failed; ledger dumped to {}", dump);
+                    log.warn("Run failed, ledger dumped to {}", dump);
                 }
-
-                return BenchmarkReport.builder()
-                        .target(target.name())
-                        .scenario(scenario)
-                        .environment(
-                                environment(
-                                        db.origin(),
-                                        postgresVersion,
-                                        redis.origin(),
-                                        redis.serverVersion()))
-                        .startedAt(runStart)
-                        .finishedAt(Instant.now())
-                        .publish(
-                                new BenchmarkReport.PublishMetrics(
-                                        scenario.events(),
-                                        publish.duration,
-                                        rate(scenario.events(), publish.duration),
-                                        LatencyStats.of(publish.latencyNanos)))
-                        .processing(
-                                new BenchmarkReport.ProcessingMetrics(
-                                        drain.drained,
-                                        invariants.succeeded(),
-                                        totalHandlings,
-                                        processing.duration,
-                                        rate(invariants.succeeded(), processing.duration),
-                                        processing.endToEnd,
-                                        invariants.retries(),
-                                        concurrency))
-                        .database(
-                                new BenchmarkReport.DatabaseMetrics(
-                                        writes,
-                                        (double) writes.total() / scenario.events(),
-                                        walBytes,
-                                        (double) walBytes / scenario.events(),
-                                        eventsBytesAfterPublish,
-                                        statements,
-                                        databaseCaveat(scenario, chaos)))
-                        .redis(redisMetrics)
-                        .invariants(invariants)
-                        .storage(storage)
-                        .chaos(chaos)
-                        .build();
+                return report;
             }
         }
     }
@@ -413,6 +414,9 @@ public final class BenchmarkRun {
                 if (killPending && done >= plan.killAtProgress() * s.events()) {
                     killPending = false;
                     killAndMaybeRespawn(session, plan, done, chaos);
+                    // The survivors may have drained the queue while replacements booted.
+                    // Re-read progress before considering a database restart.
+                    continue;
                 }
                 if (restartPending && done >= plan.postgresRestartAtProgress() * s.events()) {
                     restartPending = false;
@@ -638,7 +642,9 @@ public final class BenchmarkRun {
         }
     }
 
-    /** The ledger plus whatever must be closed with it (the JDBC pool for the forked fleet). */
+    /**
+     * The ledger and its owned resource, the JDBC pool for the forked fleet.
+     */
     private record LedgerHandle(Ledger ledger, @Nullable AutoCloseable resource)
             implements AutoCloseable {
         @Override

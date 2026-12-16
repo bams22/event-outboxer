@@ -15,6 +15,7 @@ import org.springframework.boot.actuate.autoconfigure.endpoint.condition.Conditi
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 
 /**
@@ -22,8 +23,13 @@ import org.springframework.context.annotation.Bean;
  * starter's storage auto-configuration) and the endpoint is available per the standard Actuator
  * exposure rules.
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = "io.github.bams22.outboxer.spring.OutboxEngineAutoConfiguration")
 @ConditionalOnBean({OutboxAdmin.class, EventStore.class})
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class OutboxAdminActuatorAutoConfiguration {
 
     @Bean

@@ -10,17 +10,32 @@
 package io.github.bams22.outboxer.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
+import io.github.bams22.outboxer.api.observer.OutboxListener;
+import io.github.bams22.outboxer.api.observer.StorageErrorInfo;
+import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.api.track.AwaitResult;
 import io.github.bams22.outboxer.api.track.OutboxEventTracker;
 import io.github.bams22.outboxer.api.track.TrackedState;
+import io.github.bams22.outboxer.core.engine.OutboxEngine;
+import io.github.bams22.outboxer.core.listener.OutboxListenerRegistry;
+import io.github.bams22.outboxer.domain.EventType;
 import io.github.bams22.outboxer.domain.exception.AwaitInTransactionException;
+import io.github.bams22.outboxer.domain.exception.EventStoreException;
 import io.github.bams22.outboxer.domain.exception.InvariantViolationException;
+import io.github.bams22.outboxer.domain.exception.PublishFailedException;
+import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spring.lock.NoOpLockAutoConfiguration;
 import io.github.bams22.outboxer.spring.serializer.JacksonSerializerAutoConfiguration;
 import io.github.bams22.outboxer.spring.storage.OutboxInMemoryTestConfiguration;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
@@ -78,6 +93,60 @@ class TrackerAutoConfigurationTest {
                                                         .getTracker()
                                                         .getPollInterval())
                                         .isEqualTo(Duration.ofMillis(25)));
+    }
+
+    @Test
+    void engineExposesTheConfiguredTracker() {
+        runner.withPropertyValues("event-outboxer.tracker.poll-interval=25ms")
+                .run(
+                        ctx ->
+                                assertThat(ctx.getBean(OutboxEngine.class).tracker())
+                                        .isSameAs(ctx.getBean(OutboxEventTracker.class)));
+    }
+
+    @Test
+    void publisherReportsStorageErrorsThroughBothEntryPoints() {
+        EventStore store = mock(EventStore.class);
+        var failure = new EventStoreException("database unavailable");
+        doThrow(failure).when(store).save(any());
+        List<StorageErrorInfo> errors = new ArrayList<>();
+        var listener =
+                new OutboxListener() {
+                    @Override
+                    public void onStorageError(StorageErrorInfo info) {
+                        errors.add(info);
+                    }
+                };
+        runner.withBean(EventStore.class, () -> store)
+                .withBean(OutboxListener.class, () -> listener)
+                .withBean(OutboxListenerRegistry.class, OutboxListenerRegistry::new)
+                .run(
+                        ctx -> {
+                            var publisher = ctx.getBean(OutboxEventPublisher.class);
+                            var enginePublisher = ctx.getBean(OutboxEngine.class).publisher();
+                            var type = EventType.of("ORDER", String.class);
+
+                            assertThatThrownBy(() -> publisher.publish(type, "order-1"))
+                                    .isInstanceOf(PublishFailedException.class);
+                            assertThatThrownBy(() -> enginePublisher.publish(type, "order-2"))
+                                    .isInstanceOf(PublishFailedException.class);
+                            assertThat(errors)
+                                    .containsExactly(
+                                            new StorageErrorInfo("save", failure),
+                                            new StorageErrorInfo("save", failure));
+                        });
+    }
+
+    @Test
+    void aTrackerOverrideMayDelegateToTheEngine() {
+        runner.withUserConfiguration(EngineBackedTracker.class)
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasSingleBean(OutboxEventTracker.class);
+                            UUID id = UUID.randomUUID();
+                            assertThat(ctx.getBean(OutboxEventTracker.class).state(id))
+                                    .isEqualTo(TrackedState.ABSENT);
+                        });
     }
 
     @Test
@@ -172,6 +241,30 @@ class TrackerAutoConfigurationTest {
 
         @Override
         protected void doRollback(DefaultTransactionStatus status) {}
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class EngineBackedTracker {
+
+        @Bean
+        OutboxEventTracker engineBackedTracker(OutboxEngine engine) {
+            return new OutboxEventTracker() {
+                @Override
+                public TrackedState state(UUID eventId) {
+                    return engine.tracker().state(eventId);
+                }
+
+                @Override
+                public AwaitResult await(UUID eventId, Duration timeout) {
+                    return engine.tracker().await(eventId, timeout);
+                }
+
+                @Override
+                public AwaitResult await(UUID eventId, Duration timeout, Duration pollInterval) {
+                    return engine.tracker().await(eventId, timeout, pollInterval);
+                }
+            };
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

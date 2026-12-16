@@ -25,8 +25,8 @@ Two primary tables plus two optional:
   finalize / reclaim.
 - **`event_outboxer.workers`** — heartbeat table (one row per JVM). Mutated on
   start / heartbeat / graceful_stop / orphan reclaim.
-- **`event_outboxer.event_archive`** (opt-in) — archive of successfully processed
-  events. Immutable after insert.
+- **`event_outboxer.event_archive`** (opt-in writes) records finalized
+  events and coalesced duplicates. Replay and retention remove rows.
 - **`event_outboxer.entity_locks`** (opt-in, `lock.type=postgres-lease`) — lease rows
   of the entity locker (ADR-0022). One row per held (or recently
   expired) business-key lock.
@@ -43,7 +43,7 @@ PostgreSQL version: **15+** (partial indexes, JSONB, CTE with UPDATE).
 ## Table `event_outboxer.events`
 
 ```sql
-CREATE TABLE event_outboxer.events (
+CREATE TABLE IF NOT EXISTS event_outboxer.events (
     id               UUID         PRIMARY KEY,
     event_type       VARCHAR(128) NOT NULL,
     payload          JSONB,                 -- text lane (JSON formats); NULL for binary payloads
@@ -83,17 +83,17 @@ lane and `payload_format` arrive with `V006__outbox_payload_format.sql`
 
 ```sql
 -- Hot path: claim query (the most important index)
-CREATE INDEX idx_events_ready
+CREATE INDEX IF NOT EXISTS idx_events_ready
     ON event_outboxer.events (event_type, priority DESC, run_at)
     WHERE status = 'PENDING';
 
 -- Orphan recovery: quickly find events of a dead worker
-CREATE INDEX idx_events_processing_by_worker
+CREATE INDEX IF NOT EXISTS idx_events_processing_by_worker
     ON event_outboxer.events (claimed_by)
     WHERE status = 'PROCESSING';
 
 -- Watchdog: select PROCESSING events that exceed maxRuntime
-CREATE INDEX idx_events_processing_claimed_at
+CREATE INDEX IF NOT EXISTS idx_events_processing_claimed_at
     ON event_outboxer.events (claimed_at)
     WHERE status = 'PROCESSING';
 
@@ -101,7 +101,7 @@ CREATE INDEX idx_events_processing_claimed_at
 -- rows of a key here. Plain, not unique — a unique index would arbitrate an ON CONFLICT
 -- insert at publish time and collide with every return of a PROCESSING event to PENDING
 -- once a twin of its key existed (the design ADR-0037 replaced).
-CREATE INDEX ix_events_pending_dedup_key
+CREATE INDEX IF NOT EXISTS ix_events_pending_dedup_key
     ON event_outboxer.events (event_type, dedup_key)
     WHERE status = 'PENDING' AND dedup_key IS NOT NULL;
 ```
@@ -148,7 +148,7 @@ Both-NULL and both-set inserts are rejected.
 ## Table `event_outboxer.workers`
 
 ```sql
-CREATE TABLE event_outboxer.workers (
+CREATE TABLE IF NOT EXISTS event_outboxer.workers (
     worker_id       VARCHAR(64)  PRIMARY KEY,
     host            VARCHAR(256) NOT NULL,
     pid             INT,
@@ -159,14 +159,14 @@ CREATE TABLE event_outboxer.workers (
 );
 
 -- Orphan detection: fast search for stale workers
-CREATE INDEX idx_workers_heartbeat
+CREATE INDEX IF NOT EXISTS idx_workers_heartbeat
     ON event_outboxer.workers (last_heartbeat)
     WHERE graceful_stop = FALSE;
 ```
 
-The partial index excludes workers that are shutting down cleanly — they
-should not appear in orphan detection even if their heartbeat has gone
-stale.
+The partial index covers workers with `graceful_stop = FALSE`. Recovery
+also considers flagged workers immediately, regardless of heartbeat age,
+in case a shutdown left claims behind.
 
 See [ADR-0005](adr/0005-workers-heartbeat-table.md).
 
@@ -174,11 +174,13 @@ See [ADR-0005](adr/0005-workers-heartbeat-table.md).
 
 ## Optional table `event_outboxer.event_archive`
 
-Applied only when `event-outboxer.storage.archive-enabled=true` (and the
-application configures Flyway to include the `archive/` location).
+Starter-managed Flyway always applies the `archive/` migrations.
+`event-outboxer.storage.archive-enabled=true` enables writes. Applications
+that manage their own schema need the archive migrations for archive
+writes, lookups and replay.
 
 ```sql
-CREATE TABLE event_outboxer.event_archive (
+CREATE TABLE IF NOT EXISTS event_outboxer.event_archive (
     id               UUID         PRIMARY KEY,
     event_type       VARCHAR(128) NOT NULL,
     payload          JSONB,                 -- text lane; NULL for binary payloads
@@ -194,25 +196,25 @@ CREATE TABLE event_outboxer.event_archive (
     archived_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     archived_by      VARCHAR(64)  NOT NULL,
     dedup_key        VARCHAR(256),          -- audit copy (ADR-0033, V008); nullable, no index
+    version          BIGINT,                -- last version in events (ADR-0033, V010)
 
     CONSTRAINT event_archive_payload_exactly_one
         CHECK ((payload IS NULL) <> (payload_binary IS NULL))
 );
 
-CREATE INDEX idx_archive_archived_at ON event_outboxer.event_archive (archived_at);
-CREATE INDEX idx_archive_event_type_created_at
+CREATE INDEX IF NOT EXISTS idx_archive_archived_at ON event_outboxer.event_archive (archived_at);
+CREATE INDEX IF NOT EXISTS idx_archive_event_type_created_at
     ON event_outboxer.event_archive (event_type, created_at);
 -- ADR-0033, V009: the access path of replayAllFromArchive — event_type leads, the
 -- (archived_at, id) tail serves both the ORDER BY and the keyset cursor.
-CREATE INDEX idx_archive_event_type_archived_at
+CREATE INDEX IF NOT EXISTS idx_archive_event_type_archived_at
     ON event_outboxer.event_archive (event_type, archived_at, id);
 ```
 
-Absent columns: `status`, `claimed_by`, `version` — they lose meaning after
-archiving. `dedup_key` is carried for audit and replay (ADR-0033) but
-enforces nothing here: uniqueness lives only on the hot table's partial
-index, and rows with the same `(event_type, dedup_key)` accumulate
-naturally as the key is reused across processed runs.
+`status`, `claimed_by` and `claimed_at` belong to the live row.
+The archive keeps `dedup_key` for audit and replay. Several rows can
+share a key in either table. The archive also keeps `version` so a
+replay can continue the sequence of claim versions for that id.
 
 ---
 
@@ -225,7 +227,7 @@ location. Not needed for `lock.type=noop`, `redis`, or
 `postgres-advisory`.
 
 ```sql
-CREATE TABLE event_outboxer.entity_locks (
+CREATE TABLE IF NOT EXISTS event_outboxer.entity_locks (
     lock_key     VARCHAR(512) PRIMARY KEY,
     owner_token  VARCHAR(64)  NOT NULL,
     owner_worker VARCHAR(64),
@@ -346,7 +348,8 @@ event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/
     ├── V002__outbox_archive.sql         ← event_archive
     ├── V007__outbox_archive_payload_format.sql ← archive payload lanes (ADR-0025)
     ├── V008__outbox_archive_dedup_key.sql ← archived dedup key (ADR-0033)
-    └── V009__outbox_archive_replay_index.sql ← bulk-replay index (ADR-0033)
+    ├── V009__outbox_archive_replay_index.sql ← bulk-replay index (ADR-0033)
+    └── V010__outbox_archive_version.sql ← preserve claim versions on replay (ADR-0033)
 
 event-outboxer-lock-postgres-lease/src/main/resources/event-outboxer/migration/
 └── lock/
@@ -354,8 +357,94 @@ event-outboxer-lock-postgres-lease/src/main/resources/event-outboxer/migration/
 ```
 
 Version numbers form one shared sequence across the lanes (core:
-V001/V003/V004/V006, archive: V002/V007/V008/V009, lock: V005); each lane
+V001/V003/V004/V006, archive: V002/V007/V008/V009/V010, lock: V005); each lane
 touches only its own tables.
+
+### Upgrading Flyway history from 0.10.0
+
+**Existing Flyway installations need a one-time step before starting
+0.11.0**, including installations with archiving disabled. V001–V009 now
+tolerate repeated execution. The SQL files have new checksums even
+though they produce the same schema. Flyway checks these before it runs
+pending migrations. The starter never rewrites those checksums.
+
+Skip this step for a fresh database. For Liquibase, use the updated
+[changelogs](#liquibase) directly.
+
+1. Pause archive replay if applicable. Stop migration jobs and prevent
+   older instances from restarting during the upgrade. Save a copy of the
+   history table, including the original checksums, for rollback.
+2. Check the history below against the
+   [manual upgrade script](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway.sql).
+   The default is `event_outboxer.flyway_schema_history`. If your history
+   lives elsewhere, change the qualified table name in a copy of the
+   script and in this query. The standard lane locations record bare
+   filenames. For a custom location, verify any recorded path before
+   matching it explicitly in the copy.
+
+   ```sql
+   SELECT version, script, checksum, type, success
+   FROM event_outboxer.flyway_schema_history
+   ORDER BY installed_rank;
+   ```
+
+3. Run the script once as the migration role against the intended database.
+   From the repository root, with the PostgreSQL connection configured
+   for `psql`, the default command is
+
+   ```bash
+   psql -X -v ON_ERROR_STOP=1 --single-transaction \
+     -f event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway.sql
+   ```
+
+   Only successful SQL rows matching the version, script and original
+   checksum change. Expect nine updates with all three lanes, eight
+   without the lease module, and fewer if some versions were baselined.
+   A second run updates zero rows. The script is also packaged at
+   `event-outboxer/upgrade/0.11.0-flyway.sql`, outside the migration locations.
+4. Start the new migrator with validation enabled. Flyway applies V010
+   when the archive lane is present. If validation still fails, inspect
+   the unmatched migrations. The old unique index in V004 from 0.7.0 and
+   earlier needs a separate transition ([ADR-0037](adr/0037-claim-time-dedup-coalescing.md)).
+   Avoid a blanket repair of unrelated history entries.
+
+For rollback, stop new migration jobs and restore only the original
+checksums that the script changed before restarting an older migrator.
+Keep the history for any new migrations that were actually applied.
+
+### Reapplying the SQL
+
+Run the selected lanes in version order. Core and lease migrations create
+a missing schema. A role owning an existing schema can run them without
+database-level `CREATE`. Tables, indexes and added columns use existence
+guards. V006 and V007 check each constraint on its own table
+and fill only missing format ids. Reapplying the scripts preserves existing
+data, including binary payloads, claim versions and active leases. The
+guards assume compatible objects. They cannot correct an incompatible
+column or index with the same name. The usual history checks still keep
+startup from repeating DDL on every deployment.
+
+### Upgrading an archive to 0.11
+
+1. Pause single and bulk replays. For Flyway, complete the
+   [history upgrade](#upgrading-flyway-history-from-0100) first. Apply V010
+   before the first 0.11 archive operation. Starter-managed Flyway
+   applies it on startup.
+   For Liquibase, include `outbox-archive-010-version` from the archive
+   changelog. Existing rows keep `NULL` and 0.10 writers can still
+   insert rows without specifying a version.
+2. Finish the rolling restart of **all** 0.10 JVMs. Drain or stop
+   every attempt started during the mixed deployment, including those
+   running on 0.11. A 0.10 worker could have archived one of those
+   events without recording its version.
+3. Resume replay. The first replay of a row with an unknown version
+   starts at zero. No migration can recover the original value, so a
+   surviving old attempt could otherwise match the new claim. All
+   subsequent archives made by 0.11 record the version.
+
+If you roll back to 0.10, pause replay again. That release resets
+versions on replay even for rows written by 0.11. Leave the nullable
+column in place and repeat the drain before resuming replay on 0.11.
 
 ### Starter-managed instance (default)
 
@@ -415,7 +504,7 @@ spring:
 ```
 
 The library's versions then share the application's sequence — make
-sure your own migrations do not reuse `V001…V009`, and expect an
+sure your own migrations do not reuse `V001…V010`, and expect an
 out-of-order validation failure when adopting a lane after later core
 migrations unless `spring.flyway.out-of-order=true`.
 
@@ -460,6 +549,11 @@ the classpath of `event-outboxer-storage-postgres` (core/archive) and
 - `classpath:db/changelog/outbox/lock/changelog.xml` — optional
   entity_locks table (see ADR-0022).
 
+The changelogs accept the exact Liquibase checksum versions 8 and 9 of
+the original 0.10.0 changesets. Existing entries stay in place. Leave
+validation enabled. The changelogs pass SQL files with PostgreSQL
+`DO` blocks to the driver intact.
+
 Wire it through the Spring Boot starter:
 
 ```yaml
@@ -493,7 +587,7 @@ The adapter does not spell a column list out per statement. The nine
 columns set at publish and never updated — `id, event_type, payload,
 payload_binary, payload_format, payload_class, priority, trace_context,
 dedup_key` — are one constant (`EventRows.IMMUTABLE_COLUMNS`, internal)
-that the insert, the lookups, both archive copies, the claim's
+that the insert, the lookups, all archive copies, the claim's
 `RETURNING` and the replay are built from, in `PostgresEventStore` and
 `PostgresOutboxAdmin` alike; the lifecycle columns (`status`, `attempts`,
 `run_at`, …) are named per statement because each statement treats them
@@ -522,8 +616,8 @@ PROCESSING event to PENDING once a twin existed — see ADR-0037.)
 
 ### Claim (hot path) with the dedup sweep
 
-A single atomic statement: the locking CTE, the duplicate sweep and the
-UPDATE + RETURNING.
+One atomic statement locks the batch, sweeps duplicates, claims the
+representatives and returns them in the requested order.
 
 ```sql
 WITH picked AS (                                  -- the batch, locked
@@ -553,7 +647,7 @@ WITH picked AS (                                  -- the batch, locked
 ), gone AS (                                      -- swept: deleted, or archived first
     DELETE FROM event_outboxer.events e USING dup WHERE e.id = dup.id
     RETURNING e.id, e.dedup_key, e.trace_context
-    -- archive-enabled: RETURNING the archive copy of the row with
+    -- archive-enabled: RETURNING the archive copy including e.version with
     -- 'coalesced at claim' AS last_fail_reason, and an `archived AS (INSERT INTO
     -- event_archive (...) SELECT ..., now(), :worker_id FROM gone)`
 ), swept AS (                                     -- swept rows aggregated once per key
@@ -561,20 +655,23 @@ WITH picked AS (                                  -- the batch, locked
            array_agg(id ORDER BY id)                  AS ids,
            array_agg(trace_context::text ORDER BY id) AS contexts
     FROM gone GROUP BY dedup_key
+), claimed AS (
+    UPDATE event_outboxer.events e
+    SET status      = 'PROCESSING',
+        claimed_by  = :worker_id,
+        claimed_at  = now(),
+        version     = version + 1
+    FROM picked
+    WHERE e.id = picked.id
+      AND (picked.dedup_key IS NULL OR picked.id IN (SELECT id FROM keep))
+    RETURNING
+        e.id, e.event_type, e.payload, e.payload_binary, e.payload_format,
+        e.payload_class, e.priority, e.trace_context, e.dedup_key,
+        e.attempts, e.created_at, e.run_at, e.claimed_at, e.version
 )
-UPDATE event_outboxer.events e
-SET status      = 'PROCESSING',
-    claimed_by  = :worker_id,
-    claimed_at  = now(),
-    version     = version + 1
-FROM picked LEFT JOIN swept s ON s.dedup_key = picked.dedup_key
-WHERE e.id = picked.id
-  AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = e.id)
-RETURNING
-    e.id, e.event_type, e.payload, e.payload_binary, e.payload_format,
-    e.payload_class, e.priority, e.trace_context, e.dedup_key,
-    e.attempts, e.created_at, e.claimed_at, e.version,
-    s.ids AS coalesced_ids, s.contexts AS coalesced_contexts;
+SELECT c.*, s.ids AS coalesced_ids, s.contexts AS coalesced_contexts
+FROM claimed c LEFT JOIN swept s ON s.dedup_key = c.dedup_key
+ORDER BY c.priority DESC, c.run_at;
 ```
 
 Optimizations and semantics:
@@ -590,8 +687,11 @@ Optimizations and semantics:
   locking clause together with `DISTINCT`, so the representative is
   elected over the rows `picked` already locked. It is the best row of
   its key by the claim's own order.
-- Every row is touched by exactly one data-modifying sub-statement
-  (`gone` deletes, the UPDATE claims the rest), as PostgreSQL requires.
+- `claimed` updates only keyless rows and the ids elected in `keep`.
+  `gone` deletes only duplicates. These sets are disjoint.
+- The final `ORDER BY` sorts the returned batch by priority descending
+  and then by earliest `run_at`. PostgreSQL can change the order in
+  `UPDATE … RETURNING`. Parallel handlers may finish in any order.
 - Only committed rows are visible to `dup`, and the sweep precedes the
   handler: every swept publish had committed before the
   representative's handler starts — the ADR-0021 visibility guarantee,
@@ -603,8 +703,9 @@ Optimizations and semantics:
   (Correlated `array_agg` subqueries in `RETURNING` ran once per
   returned row and cost ~1.6 ms on a 50-row claim; measured and
   replaced.)
-- The sweep is capped at 1 000 rows per claim (the harness measured
-  ~5 µs per swept row); the remainder is swept by the next claim.
+- The sweep removes up to 1,000 duplicates in total per claim. Any
+  excess stays `PENDING` for later claims, even within `picked`.
+  Each swept id appears once in its representative's `coalesced()`.
 - One round trip instead of SELECT-then-UPDATE.
 
 ### Heartbeat (O(1))
@@ -617,58 +718,46 @@ WHERE worker_id = :worker_id;
 
 One row, regardless of in-flight event count.
 
-### Orphan recovery (idempotent two-step flow)
+### Orphan recovery
 
-`OrphanRecoveryTask` runs three independent statements — find dead
-workers, reclaim their events, delete the worker rows. Each statement
-is atomic on its own; joint atomicity is not needed because the flow
-is idempotent: if `removeDead` fails after a successful reclaim, the
-dead rows survive to the next pass, where reclaiming their (now zero)
-events is a no-op.
+Use the **same `ConnectionSupplier` instance**, schema and prefix for
+`PostgresEventStore` and `PostgresWorkerRegistry`. The starter does so by
+default. Each tick of `OrphanRecoveryTask` then runs a single PostgreSQL
+statement on the database clock.
 
-```sql
--- 1. findDead: stale heartbeat OR graceful_stop. The graceful_stop flag
---    counts as immediately dead — a worker that set it either owns no
---    claimed rows any more (it released them during shutdown) or died
---    mid-shutdown; both cases are safe to reclaim early. Heartbeats are
---    written and compared with the DATABASE clock (now()) so liveness
---    does not depend on application-JVM clock skew.
-SELECT worker_id, host, pid, started_at, last_heartbeat, metadata
-FROM event_outboxer.workers
-WHERE (last_heartbeat < now() - make_interval(secs => :dead_threshold_seconds)
-       OR graceful_stop)
-ORDER BY last_heartbeat
-LIMIT :batch_size;
+1. Lock up to `reclaim-batch-size` workers with an expired heartbeat or
+   `graceful_stop`, skipping locked workers. Remove these owners and
+   return their available `PROCESSING` rows to `PENDING` in the same
+   transaction. A concurrent heartbeat that holds a worker lock wins
+   this pass.
+2. In the same statement snapshot, select up to `reclaim-batch-size`
+   claims whose `claimed_at` is older than `dead-threshold` and whose
+   owner row is absent. This also runs when the first set is empty.
+   The age is measured from the claim. PostgreSQL has no timestamp for
+   the disappearance of a worker. For example, an uncommitted claim can
+   become visible after a peer has already removed its owner.
+3. Both paths use `FOR UPDATE SKIP LOCKED` on events and verify id,
+   version, owner and status before changing the row. They reset
+   `run_at` to database time, increment `version` and `attempts`, clear
+   the claim and record the reason. A skipped row with no worker can
+   be reclaimed on a later pass.
 
--- 2. reclaimOrphans: return every PROCESSING row of the dead workers.
-UPDATE event_outboxer.events e
-SET status           = 'PENDING',
-    attempts         = attempts + 1,
-    last_fail_reason = 'orphan-recovered: worker ' || e.claimed_by || ' was stale',
-    claimed_by       = NULL,
-    claimed_at       = NULL,
-    version          = version + 1,
-    run_at           = :now
-WHERE e.claimed_by = ANY(:dead_worker_ids)
-  AND e.status     = 'PROCESSING';
+The snapshot cannot see a registration committed after the statement
+started. Handlers must tolerate redelivery. A different supplier, prefix
+or custom registry uses the portable `findDead`, `reclaimOrphans`,
+`removeDead` flow. Only co-located adapters can infer a missing owner
+from the PostgreSQL workers table.
 
--- 3. removeDead
-DELETE FROM event_outboxer.workers WHERE worker_id = ANY(:dead_worker_ids);
-```
+### Shutdown release
 
-Two concurrent recovery passes may both reclaim the same worker's
-events; the second `UPDATE` simply matches zero rows.
-
-### Shutdown release (no orphan window)
-
-Graceful shutdown guarantees the invariant **"the worker row outlives
-its claims"**: after draining the handler executors the engine runs
-`releaseClaimed` (below) to return every still-claimed row to
-`PENDING`, and only then flags `graceful_stop` and deregisters. If the
-release fails, the engine deliberately skips deregister and leaves the
-`graceful_stop`-flagged row in place — a peer's orphan recovery
-(which treats the flag as immediately dead) reclaims the leftover
-events and removes the row.
+After draining handlers, the engine stops maintenance, runs
+`releaseClaimed`, flags `graceful_stop` and deregisters only if
+release succeeded. A peer can recover remaining claims from the
+flagged or expired worker. If cleanup exceeds `shutdown-timeout`,
+the engine interrupts the cleanup thread and returns. Configure pool
+acquisition and driver timeouts too. A blocked JDBC call may outlive
+the interrupt, and the engine rejects restart while any previous
+poller, maintenance task or storage cleanup is still running.
 
 ```sql
 -- releaseClaimed: bulk return of everything this worker still holds.
@@ -686,33 +775,18 @@ WHERE claimed_by = :worker_id
 
 ### Stale-claim sweep (last line of defence)
 
-Executed by `StaleClaimSweeperTask` on every instance: any
-`PROCESSING` row whose claim is older than the threshold returns to
-`PENDING`, regardless of owner — the safety net for rows invisible to
-both the watchdog (never registered in-flight) and orphan recovery
-(the owning worker is alive). Served by the partial index
-`idx_events_processing_claimed_at` from V001.
+The engine only sweeps abandoned claims of its **own** worker.
+`PostgresLocalClaimRecovery` reads a bounded batch ordered by
+`claimed_at, id`, excluding queued and running ids. It uses
+`FOR UPDATE SKIP LOCKED` so a locked event cannot monopolize the batch.
+The first statement completes before the engine reserves eligible
+attempts in memory. A second statement joins the reserved id/version
+pairs using `unnest`, checks worker, status and age again and skips
+locked rows. A successful transition increments both attempts and
+version. This uses the partial indexes from V001.
 
-```sql
-UPDATE event_outboxer.events
-SET status           = 'PENDING',
-    claimed_by       = NULL,
-    claimed_at       = NULL,
-    attempts         = attempts + 1,
-    version          = version + 1,
-    last_fail_reason = 'swept: stale PROCESSING claim',
-    run_at           = now()
-WHERE id IN (
-    SELECT id FROM event_outboxer.events
-    WHERE status = 'PROCESSING'
-      AND claimed_at < now() - make_interval(secs => :threshold_seconds)
-    LIMIT :batch_size);
-```
-
-The threshold always exceeds every per-type `handlerMaxRuntime`
-(derived as 2 × the maximum unless configured explicitly), so
-legitimately running handlers are never swept — their rows are
-force-reclaimed by the watchdog long before.
+The legacy `EventStore.sweepStale` method still permits a global
+age-based sweep for direct callers. The engine never invokes it.
 
 ### Force reclaim (stuck-handler watchdog)
 
@@ -784,16 +858,16 @@ WITH del AS (
       AND status = 'PROCESSING'
     RETURNING id, event_type, payload, payload_binary, payload_format,
               payload_class, priority, trace_context, dedup_key,
-              attempts, created_at, run_at, last_fail_reason
+              attempts, created_at, run_at, version, last_fail_reason
 )
 INSERT INTO event_outboxer.event_archive (
     id, event_type, payload, payload_binary, payload_format,
     payload_class, priority, trace_context, dedup_key,
-    attempts, created_at, run_at, last_fail_reason, archived_at, archived_by
+    attempts, created_at, run_at, version, last_fail_reason, archived_at, archived_by
 )
 SELECT id, event_type, payload, payload_binary, payload_format,
        payload_class, priority, trace_context, dedup_key,
-       attempts, created_at, run_at, last_fail_reason, now(), :worker_id
+       attempts, created_at, run_at, version, last_fail_reason, now(), :worker_id
 FROM del;
 ```
 
@@ -808,7 +882,7 @@ returned, so a row that does not move never loses its audit record.
 WITH src AS MATERIALIZED (
     SELECT id, event_type, payload, payload_binary, payload_format,
            payload_class, priority, trace_context, dedup_key,
-           archived_at
+           archived_at, version
     FROM event_outboxer.event_archive
     WHERE id = :event_id
     -- bulk variant instead:
@@ -816,6 +890,7 @@ WITH src AS MATERIALIZED (
     --     [AND archived_at > :archived_after] [AND archived_at < :archived_before]
     --     [AND (archived_at, id) > (:cursor_archived_at, :cursor_id)]
     --   ORDER BY archived_at, id LIMIT :limit
+    FOR UPDATE
 ), blocked AS (
     SELECT s.id FROM src s
     WHERE EXISTS (SELECT 1 FROM event_outboxer.events e WHERE e.id = s.id)
@@ -827,7 +902,7 @@ WITH src AS MATERIALIZED (
     )
     SELECT id, event_type, payload, payload_binary, payload_format,
            payload_class, priority, trace_context, dedup_key,
-           0, 'PENDING', now(), now(), 'replayed from archive', 0
+           0, 'PENDING', now(), now(), 'replayed from archive', COALESCE(version + 1, 0)
     FROM src
     WHERE id NOT IN (SELECT id FROM blocked)
     RETURNING id
@@ -860,20 +935,27 @@ Semantics:
   the INSERT: `id_in_use` counts them, the archive row stays, and the
   rest of the batch proceeds. A publish of the same id concurrent with
   this statement still raises.
-- **`src` is `MATERIALIZED`** so that the cursor columns describe the
-  same batch the INSERT consumed.
+- **`src` locks the archive rows** before inserting. Concurrent replay
+  or purge cannot remove and replace a selected row during the move.
+  Waiting for a row lock keeps the cursor from skipping a row if its
+  owner rolls back. `MATERIALIZED` gives the cursor and the insert
+  the same batch.
 - **The cursor ends the sweep.** `cursor_archived_at`/`cursor_id` carry
   the last row the batch *considered*, whatever its verdict, so a
   caller looping on it walks past rows that stayed archived instead of
   re-finding them. Keyset on the pair: rows can share an `archived_at`,
   and a timestamp-only cursor would skip whichever tied row the
   previous `LIMIT` cut off.
-- **Duplicate keys within one bulk batch** all replay (ADR-0037); the
-  next claim keeps the best of them and sweeps the rest, so one run
-  covers them all.
-- **Field reset**: `attempts=0`, `version=0`, `created_at=now()`,
-  `run_at=now()`, `last_fail_reason='replayed from archive'`; payload
-  lanes, `priority`, `trace_context` and `dedup_key` are copied verbatim.
+- **Duplicate keys within one bulk batch** all replay. A claim can
+  then coalesce them up to the sweep cap (ADR-0037).
+- **Replay advances the version.** A row archived at version 3 returns
+  to `PENDING` at 4 and its next claim receives 5. A late finalize
+  from the same worker holding version 1 or 3 fails. For legacy rows
+  with `NULL`, see [Upgrading an archive to 0.11](#upgrading-an-archive-to-011).
+- **A fresh retry budget** starts at `attempts=0`. Both timestamps
+  `created_at` and `run_at` become `now()`, and `last_fail_reason`
+  becomes `'replayed from archive'`. Payload lanes, `priority`,
+  `trace_context` and `dedup_key` are copied verbatim.
 - **The bulk `WHERE` is served by `idx_archive_event_type_archived_at`
   (V009)** — `event_type` leading, `(archived_at, id)` following, so
   both the `ORDER BY` and the keyset predicate resolve inside the
@@ -1106,6 +1188,12 @@ bean, via the `event-outboxer-admin-actuator` endpoint, or via the
 opt-in `event-outboxer-admin-rest` controller — see
 [CONFIGURATION.md](CONFIGURATION.md#event-outboxeradminrest-and-the-admin-modules).
 
+`reenableAll`, `purgeDisabled` and `purgeArchive` lock a bounded batch
+with `FOR UPDATE SKIP LOCKED`. A row another transaction is reviving
+or replaying stays out of that batch. The update and delete on the live
+table also require `status = 'DISABLED'`. A short batch can therefore
+leave locked candidates for a later pass.
+
 The admin shares the `MetricsSnapshotCache` with the event store and
 invalidates it after every mutation that changed rows, so a re-enable,
 purge or replay is visible in `metricsSnapshot()` (backlog gauges,
@@ -1134,7 +1222,7 @@ Migration `V003__outbox_admin_index.sql` backs these operations with a
 partial index:
 
 ```sql
-CREATE INDEX idx_events_disabled_created_at
+CREATE INDEX IF NOT EXISTS idx_events_disabled_created_at
     ON event_outboxer.events (created_at, id)
     WHERE status = 'DISABLED';
 ```

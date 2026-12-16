@@ -15,6 +15,8 @@ import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.EventOutcome;
 import io.github.bams22.outboxer.domain.EventType;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -24,7 +26,8 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -37,10 +40,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  */
 @SpringBootTest(
         classes = OutboxFlywayDedicatedConnectionIT.TestApp.class,
-        properties = {
-            "event-outboxer.storage.type=postgres",
-            "event-outboxer.maintenance.shutdown-timeout=2s"
-        })
+        properties = {"event-outboxer.storage.type=postgres"})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @Testcontainers
 class OutboxFlywayDedicatedConnectionIT {
 
@@ -65,21 +66,33 @@ class OutboxFlywayDedicatedConnectionIT {
     @Autowired DataSource dataSource;
 
     @Test
-    @DisplayName("the outbox migrations ran as the dedicated role; the application's as its own")
-    void migratedThroughDedicatedRole() {
-        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+    void testDatabaseBootstrapAndApplicationMigrationCanRunAgain() throws Exception {
+        try (var conn = dataSource.getConnection();
+                var statement = conn.createStatement()) {
+            statement.execute(
+                    new ClassPathResource("outbox-flyway-init.sql")
+                            .getContentAsString(StandardCharsets.UTF_8));
+            statement.execute(
+                    new ClassPathResource("db/migration/V001__app_orders.sql")
+                            .getContentAsString(StandardCharsets.UTF_8));
+        }
+    }
 
-        assertThat(OutboxFlywayIT.tables(jdbc, "event_outboxer")).contains("events", "workers");
+    @Test
+    @DisplayName("the outbox migrations ran as the dedicated role; the application's as its own")
+    void migratedThroughDedicatedRole() throws SQLException {
+        assertThat(OutboxFlywayIT.tables(dataSource, "event_outboxer"))
+                .contains("events", "workers");
         assertThat(
-                        jdbc.queryForList(
+                        OutboxFlywayIT.strings(
+                                dataSource,
                                 "SELECT DISTINCT installed_by FROM"
-                                        + " event_outboxer.flyway_schema_history",
-                                String.class))
+                                        + " event_outboxer.flyway_schema_history"))
                 .containsExactly("migrator");
         assertThat(
-                        jdbc.queryForList(
-                                "SELECT DISTINCT installed_by FROM public.flyway_schema_history",
-                                String.class))
+                        OutboxFlywayIT.strings(
+                                dataSource,
+                                "SELECT DISTINCT installed_by FROM public.flyway_schema_history"))
                 .containsExactly("outboxer");
     }
 
@@ -93,7 +106,9 @@ class OutboxFlywayDedicatedConnectionIT {
         }
     }
 
-    /** The engine refuses to start without a handler; the tests only care about the schema. */
+    /**
+     * The engine needs a handler to start.
+     */
     static final class NoopHandler implements EventHandler<String> {
         @Override
         public EventType<String> type() {

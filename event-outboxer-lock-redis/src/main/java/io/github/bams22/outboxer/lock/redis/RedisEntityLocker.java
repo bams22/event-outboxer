@@ -24,9 +24,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * {@link EntityLocker} backed by Redis / KeyDB. Recommended production default for clustered outbox
@@ -80,9 +79,8 @@ import org.slf4j.LoggerFactory;
  *       requires fencing at the resource itself and is out of scope.
  * </ul>
  */
+@Slf4j
 public final class RedisEntityLocker implements EntityLocker {
-
-    private static final Logger log = LoggerFactory.getLogger(RedisEntityLocker.class);
 
     /** Default key prefix — avoids collisions with other Redis tenants. */
     public static final String DEFAULT_KEY_PREFIX = "outbox:lock:";

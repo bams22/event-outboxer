@@ -51,12 +51,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -171,7 +169,9 @@ public final class OutboxTestContext {
         return this;
     }
 
-    /** Deregister the worker. */
+    /**
+     * Deregister the worker.
+     */
     public OutboxTestContext deregisterWorker() {
         workerRegistry.deregister(workerInfo.id());
         return this;
@@ -181,7 +181,9 @@ public final class OutboxTestContext {
     // builder
     // =============================================================================================
 
-    /** Fluent builder for {@link OutboxTestContext}. Returns immutable contexts. */
+    /**
+     * Fluent builder for {@link OutboxTestContext}. Returns immutable contexts.
+     */
     public static final class Builder {
 
         private @Nullable EventStore eventStore;
@@ -241,16 +243,17 @@ public final class OutboxTestContext {
         }
 
         /**
-         * Per-event-type write serializer override — mirrors {@code
-         * OutboxEngineBuilder.writeSerializerOverride} (ADR-0025 amendment) for per-type
-         * format-migration tests. The override serializer is registered for reads automatically.
+         * Typed variant of {@link #writeSerializerOverride(String, EventSerializer)}.
          */
-        /** Typed variant of {@link #writeSerializerOverride(String, EventSerializer)}. */
         public Builder writeSerializerOverride(EventType<?> type, EventSerializer serializer) {
             return writeSerializerOverride(
                     Objects.requireNonNull(type, "type must not be null").name(), serializer);
         }
 
+        /**
+         * Overrides the write serializer for one event type (ADR-0025). The registry also uses
+         * this serializer for reads, so all references to the same format must share one instance.
+         */
         public Builder writeSerializerOverride(String eventType, EventSerializer serializer) {
             Objects.requireNonNull(eventType, "eventType must not be null");
             if (eventType.isBlank()) {
@@ -298,7 +301,9 @@ public final class OutboxTestContext {
             return this;
         }
 
-        /** Typed variant of {@link #failureHandlerFor(String, FailureHandler)} (ADR-0031). */
+        /**
+         * Typed variant of {@link #failureHandlerFor(String, FailureHandler)} (ADR-0031).
+         */
         public <T> Builder failureHandlerFor(EventType<T> type, FailureHandler<T> fh) {
             return failureHandlerFor(
                     Objects.requireNonNull(type, "type must not be null").name(), fh);
@@ -314,7 +319,9 @@ public final class OutboxTestContext {
             return this;
         }
 
-        /** Typed variant of {@link #eventTypeConfig(String, EventTypeConfig)}. */
+        /**
+         * Typed variant of {@link #eventTypeConfig(String, EventTypeConfig)}.
+         */
         public Builder eventTypeConfig(EventType<?> type, EventTypeConfig config) {
             return eventTypeConfig(
                     Objects.requireNonNull(type, "type must not be null").name(), config);
@@ -409,17 +416,7 @@ public final class OutboxTestContext {
             List<EventSerializer> allSerializers = new ArrayList<>();
             allSerializers.add(resolvedSerializer);
             allSerializers.addAll(additionalSerializers);
-            // Per-type write serializers are auto-registered for reads; formats already present are
-            // not re-added (mirrors OutboxEngineBuilder).
-            Set<String> registeredFormats = new HashSet<>();
-            for (EventSerializer s : allSerializers) {
-                registeredFormats.add(s.format());
-            }
-            for (EventSerializer s : writeSerializerOverrides.values()) {
-                if (registeredFormats.add(s.format())) {
-                    allSerializers.add(s);
-                }
-            }
+            allSerializers.addAll(writeSerializerOverrides.values());
             EventSerializerRegistry serializerRegistry = EventSerializerRegistry.of(allSerializers);
 
             HandlerDispatcher dispatcher =

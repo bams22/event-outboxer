@@ -62,7 +62,7 @@ change between minor versions.
 - **Archive** (opt-in, [ADR-0008](../adr/0008-three-statuses-plus-optional-archive.md)):
   with `archive-enabled`, `markProcessed` becomes one atomic
   `WITH del AS (DELETE … RETURNING …) INSERT INTO event_archive …`
-  statement (carrying `dedup_key` since V008). The reverse move —
+  statement (carrying `dedup_key` since V008 and `version` since V010). The reverse move —
   `replayFromArchive` — is the mirror CTE, insert-first, so a row the
   INSERT skips (its id is live) keeps the archive row
   ([ADR-0033](../adr/0033-archive-dedup-key-and-replay-from-archive.md)).
@@ -89,6 +89,11 @@ The full DDL, index rationale and every query are documented in
 
 ### Schema and migrations — shipped, applied by the starter
 
+For the 0.10.0 to 0.11.0 upgrade, follow the
+[Flyway history instructions](../STORAGE.md#upgrading-flyway-history-from-0100)
+before deploying. The scripts can now run repeatedly against an
+existing compatible schema. Liquibase accepts the original checksums.
+
 The module never issues DDL at runtime. It ships parameterized SQL
 (placeholder `${eventOutboxerSchema}`) as classpath resources —
 outside `db/migration/`, so an application Flyway instance never scans
@@ -97,7 +102,7 @@ them (ADR-0028):
 | Location | Contents | Applied by the starter? |
 |---|---|---|
 | `event-outboxer/migration/core` | V001 (`events`, `workers`), V003 (admin index), V004 (dedup key + sweep index), V006 (payload format) | always |
-| `event-outboxer/migration/archive` | V002, V007, V008, V009 (`event_archive`) | always (`storage.archive-enabled` only governs runtime) |
+| `event-outboxer/migration/archive` | V002, V007, V008, V009, V010 (`event_archive`) | always (`storage.archive-enabled` only governs runtime) |
 | `event-outboxer/migration/lock` | V005 (`entity_locks`) | when [`event-outboxer-lock-postgres-lease`](event-outboxer-lock-postgres-lease.md) is on the classpath |
 | `db/changelog/outbox/{core,archive}/changelog.xml` | Liquibase changelogs delegating to the same SQL files | no — for `event-outboxer.flyway.enabled=false` setups |
 
@@ -105,6 +110,9 @@ The Spring Boot starter runs a **dedicated Flyway instance** for these
 locations with its own history table inside `storage.schema` (see
 [STORAGE.md §Migrations](../STORAGE.md#migrations-flyway) and
 [`event-outboxer.flyway.*`](../CONFIGURATION.md#event-outboxerflyway)).
+
+Follow the [0.11 upgrade procedure](../STORAGE.md#upgrading-an-archive-to-011)
+before replaying archived rows with unknown versions.
 
 ## When to use it
 

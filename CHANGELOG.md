@@ -7,7 +7,64 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
-Nothing yet.
+### Upgrade
+- **Existing Flyway installations** must run the
+  [one-time checksum update](docs/STORAGE.md#upgrading-flyway-history-from-0100)
+  before starting 0.11.0. V001–V009 now support repeated execution.
+  The starter never changes previous checksums. New installations and
+  Liquibase users can skip the manual step.
+- If you use the PostgreSQL archive, apply V010 before deploying 0.11.
+  Pause replay until all 0.10 workers have stopped and attempts started
+  during the rollout have drained on **both** versions. Older archive rows
+  lack a claim version. See the [upgrade procedure](docs/STORAGE.md#upgrading-an-archive-to-011).
+  The core and lock schemas are unchanged.
+- Register one serializer instance per format id. The engine now rejects
+  conflicting readers and writers at startup.
+- `AwaitResult.Completed` means the active row was absent at lookup time.
+  Coalescing and deletion by a failure policy can produce this result.
+  Check business state when you need proof of success. The result types
+  and polling behaviour are unchanged.
+
+### Added
+- [Pending event types](docs/OBSERVABILITY.md#pending-event-types) in the engine,
+  Actuator and REST show queue depth, earliest run time, overdue time and
+  whether this instance polls the type.
+- Micrometer records maintenance durations and counts claims recovered
+  without a worker record.
+- [Testkit payload assertions](docs/TESTING.md#verify-payloads-from-previous-releases)
+  read saved JSON or binary samples with the current handler's DTO.
+- The [PostgreSQL example](examples/spring-boot-postgres/README.md#how-duplicate-delivery-works)
+  demonstrates idempotency under concurrent delivery, rollback and replay.
+
+### Changed
+- All PostgreSQL migration scripts can run again on a compatible schema.
+  Existing rows, constraints and indexes are preserved. Liquibase accepts
+  the original checksums from 0.10.0.
+- Separated lock handling, attempt finalization and batch writes from
+  dispatch. Existing `EventStore` implementations and the public
+  `GroupCommitEventStore` wrapper remain supported.
+- PostgreSQL local claim recovery runs database calls outside the
+  dispatch registration lock. Stores inheriting the no-op sweep now
+  trigger a startup warning when a local sweep would be scheduled.
+- Coordinated PostgreSQL recovery requires matching tables and one shared
+  `ConnectionSupplier` instance. The starter provides this wiring.
+
+### Fixed
+- Bulk re-enable and purge skip locked rows and recheck eligibility.
+  Purge can no longer delete work returned to the queue.
+- Recovery checks expired workers and aged claims with missing owners,
+  including claims committed after the owner's removal.
+- Archive writes preserve the claim version across replay. Group commit
+  keeps verdicts for different attempts of one event separate.
+- PostgreSQL returns each batch in priority and scheduled-time order,
+  with one representative per coalescing key even at the sweep limit.
+- Spring and engine clients share the default publisher, listeners and
+  tracker settings. Storage errors reach application listeners. Disabling
+  the starter also disables its adapters and auxiliary configuration.
+- Heartbeats run separately from other maintenance. Shutdown bounds the
+  wait for storage cleanup and prevents an overlapping engine restart.
+- Benchmarks fail if a planned fault did not run with work outstanding.
+  Integration tests close Spring contexts before stopping PostgreSQL.
 
 
 ## [0.10.0] — 2026-12-16

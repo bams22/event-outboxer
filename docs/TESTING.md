@@ -137,6 +137,28 @@ assertThatStore(outbox.eventStore())
     .hasTotalDisabled(1);
 ```
 
+### Verify payloads from previous releases
+
+Keep a sample of each persisted payload together with its original
+format id. Use the same read registry as the new deployment. Check
+required fields explicitly, because missing fields can deserialize
+to null or a primitive default.
+
+```java
+EventAssertions.assertPayloadCompatible(
+        orderHandler,
+        serializers,
+        "jackson-json",
+        SerializedPayload.ofText("{\"orderId\":\"ord-7\"}"),
+        order -> assertThat(order.orderId()).isEqualTo("ord-7"));
+```
+
+The assertion uses `orderHandler.payloadType()` without running the
+handler. Use `SerializedPayload.ofBytes(...)` for a binary fixture.
+The [PostgreSQL example](../examples/spring-boot-postgres/README.md)
+also tests concurrent deliveries, a rolled-back business insert and
+replay with the same event id.
+
 ## Three recipe patterns
 
 ### Recipe 1 — verify handler runs on Success

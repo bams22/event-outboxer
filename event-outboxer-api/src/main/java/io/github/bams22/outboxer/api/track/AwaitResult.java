@@ -51,8 +51,11 @@ public sealed interface AwaitResult
     }
 
     /**
-     * The event left the hot table: the outbox finalised it after at least one {@code Success} or
-     * {@code Skip} (ADR-0015 — the handler may have run more than once).
+     * No active row was observed for this id. A handler may have succeeded, skipped the event,
+     * or requested deletion through its failure policy. Retention can also remove a disabled row.
+     * Coalescing removes duplicates at claim time, before the representative runs. Even an archive
+     * entry therefore cannot certify a business effect. Consult the application's own records
+     * when the distinction matters (ADR-0038).
      *
      * <p>An id whose publishing transaction rolled back is also "not in the hot table" and is
      * reported here with {@code archived == null}: {@code await} is the handle for ids the caller

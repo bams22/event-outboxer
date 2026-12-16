@@ -28,12 +28,17 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * The transactional half of claim-time coalescing (ADR-0037) on real PostgreSQL — what the contract
@@ -77,7 +82,7 @@ class PostgresDedupCoalescingIT {
         store.save(committed);
         // The application transaction: every statement of this store runs on the single manual
         // connection, exactly like ConnectionSupplier -> DataSourceUtils in the starter.
-        EventStore txStore = storeOver(single(manualTx), false);
+        EventStore txStore = storeOver(PostgresTestEnvironment.connectionSupplier(manualTx), false);
         PendingEvent inFlight = due("v2", "8", 2);
         txStore.save(inFlight);
 
@@ -126,26 +131,46 @@ class PostgresDedupCoalescingIT {
         assertThat(status(second.id())).isEqualTo(EventStatus.PENDING);
     }
 
-    @Test
-    @DisplayName("the sweep is capped per claim; the remainder is swept by the next claim")
-    void sweepIsCappedPerClaim() {
-        int total = PostgresEventStore.CLAIM_DEDUP_SWEEP_CAP + 50;
+    @ParameterizedTest
+    @CsvSource({"1100, 10, false, false", "1100, 10, true, true", "1002, 1002, false, true"})
+    void cappedSweepLeavesEveryUnsweptTwinPending(
+            int total, int limit, boolean reverse, boolean archive) throws SQLException {
+        EventStore selected = archive ? archivingStore : store;
         Instant base = Instant.now().minusSeconds(2 * total);
-        PendingEvent first = pending("v0", "cap", base);
-        store.save(first);
-        for (int i = 1; i < total; i++) {
-            store.save(pending("v" + i, "cap", base.plusSeconds(i)));
+        List<PendingEvent> published =
+                IntStream.range(0, total)
+                        .mapToObj(i -> pending("v" + i, "cap", base.plusSeconds(i)))
+                        .toList();
+        selected.saveAll(reverse ? published.reversed() : published);
+        try (Statement st = manualTx.createStatement()) {
+            st.execute("ANALYZE " + EVENTS);
         }
 
-        ClaimedEvent representative = store.claim(new ClaimRequest(TYPE, WORKER, 10)).getFirst();
+        List<ClaimedEvent> first = selected.claim(new ClaimRequest(TYPE, WORKER, limit));
 
-        assertThat(representative.id()).isEqualTo(first.id());
-        assertThat(representative.coalesced()).hasSize(PostgresEventStore.CLAIM_DEDUP_SWEEP_CAP);
-        assertThat(rowCount()).isEqualTo(1 + 49);
-        // The next claim of the type takes the oldest survivor and sweeps the rest.
-        assertThat(store.claim(new ClaimRequest(TYPE, OTHER, 10)))
-                .singleElement()
-                .satisfies(ce -> assertThat(ce.coalesced()).hasSize(48));
+        assertThat(first).extracting(ClaimedEvent::id).containsExactly(published.getFirst().id());
+        int cap = PostgresEventStore.CLAIM_DEDUP_SWEEP_CAP;
+        var representative = first.getFirst();
+        assertThat(representative.coalesced())
+                .extracting(CoalescedEvent::id)
+                .hasSize(cap)
+                .doesNotHaveDuplicates()
+                .doesNotContain(representative.id());
+        var snapshot = selected.metricsSnapshot();
+        assertThat(snapshot.totalProcessing()).isOne();
+        assertThat(snapshot.totalPending()).isEqualTo(total - cap - 1);
+
+        List<ClaimedEvent> second = selected.claim(new ClaimRequest(TYPE, OTHER, limit));
+        assertThat(second).hasSize(1);
+        assertThat(selected.metricsSnapshot().totalPending()).isZero();
+        List<UUID> accountedFor = new ArrayList<>();
+        for (var claim : List.of(representative, second.getFirst())) {
+            accountedFor.add(claim.id());
+            claim.coalesced().forEach(duplicate -> accountedFor.add(duplicate.id()));
+        }
+        assertThat(accountedFor)
+                .containsExactlyInAnyOrderElementsOf(
+                        published.stream().map(PendingEvent::id).toList());
     }
 
     @Test
@@ -192,20 +217,6 @@ class PostgresDedupCoalescingIT {
                 PostgresStorageProperties.defaults().toBuilder().archiveEnabled(archive).build(),
                 Clock.system(),
                 MetricsSnapshotCache.noop());
-    }
-
-    private static ConnectionSupplier single(Connection connection) {
-        return new ConnectionSupplier() {
-            @Override
-            public Connection get() {
-                return connection;
-            }
-
-            @Override
-            public void release(Connection ignored) {
-                // owned by the test
-            }
-        };
     }
 
     private static PendingEvent due(String payload, String key, int secondsAgo) {

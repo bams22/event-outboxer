@@ -22,9 +22,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Owns the per-event-type handler executors on behalf of {@link OutboxEngine}. Executors are
@@ -44,9 +43,8 @@ import org.slf4j.LoggerFactory;
  * captured by the tasks submitted to that generation's pool, so a handler that outlives a
  * stop/start cycle decrements its own generation, never the new one.
  */
+@Slf4j
 public final class HandlerExecutorManager {
-
-    private static final Logger log = LoggerFactory.getLogger(HandlerExecutorManager.class);
 
     /** Total budget for waiting out the synchronous-handoff lag before giving up. */
     private static final long HANDOFF_RETRY_BUDGET_NANOS = 50_000_000L; // 50ms

@@ -16,8 +16,7 @@ import io.github.bams22.outboxer.api.observer.OutboxListener;
 import io.github.bams22.outboxer.api.observer.StaleClaimsSweptInfo;
 import io.github.bams22.outboxer.api.observer.StorageErrorInfo;
 import io.github.bams22.outboxer.api.observer.StuckHandlerReclaimedInfo;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Logs every recovery action the engine takes — orphan reclaim, stale-claim sweep, stuck-handler
@@ -25,9 +24,8 @@ import org.slf4j.LoggerFactory;
  * chaos run's duplicates can be traced to the mechanism that re-queued the event. Root logging in
  * the worker contexts is WARN; the engine itself reports these only through the listener.
  */
+@Slf4j(topic = "bench.recovery")
 public final class RecoveryLogListener implements OutboxListener {
-
-    private static final Logger log = LoggerFactory.getLogger("bench.recovery");
 
     private final String workerId;
 

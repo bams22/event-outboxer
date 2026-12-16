@@ -126,12 +126,9 @@ GROUP BY w.worker_id, w.host;
 ### For maintainers
 
 - `WorkerRegistry` is a separate SPI port (not part of `EventStore`).
-- Orphan recovery runs in a two-phase transaction: find dead workers →
-  reclaim their events → delete workers. Concurrency safety is ensured by
-  `FOR UPDATE SKIP LOCKED` on the workers row.
-- Edge case: events with `claimed_by` that no longer has a worker row
-  (from a partially completed graceful shutdown). An additional query in
-  orphan recovery handles this.
+- Co-located PostgreSQL adapters perform coordinated recovery as
+  described in the 0.11 amendment below. Other adapters keep the
+  portable three-call sequence.
 - The watchdog for stuck handlers is an active reclaim, not a passive lease
   timeout.
 
@@ -193,3 +190,27 @@ sweeper (everything else, `stale-claim-threshold`).
 ## Amendment — 2026-10-31
 
 Heartbeat runs on a dedicated scheduled executor, independently of the three maintenance threads. Stale sweeping uses sweepStaleOwned with the local worker id and queued/running ids, serialized with local registration. Peers recover dead workers through orphan recovery, never through their own handler timeout. One stale sweep is one bounded batch; retention yields after 16 batches per table.
+
+## Amendment — 0.11
+
+A claim can commit after the owning worker has disappeared. PostgreSQL
+now fences expiring workers and releases available claims in a single
+statement. It also examines a bounded set of aged `PROCESSING` rows
+with no visible owner, including passes with no expired heartbeat.
+`dead-threshold` measures age since claim for this check. Registrations
+committed after the snapshot remain an at-least-once race. This path
+requires the same connection supplier and workers table in both
+adapters. See [orphan recovery](../STORAGE.md#orphan-recovery).
+
+The local sweeper uses two short database calls with a reservation
+between them. Queued and running work is checked before selection and
+again before reserving exact (worker, id, version) tuples. Only a
+matching dispatch waits, then it checks ownership as usual. A failed
+update releases all reservations. Single-phase stores retain the
+original synchronized path.
+
+Shutdown stops maintenance after handler drain. Storage cleanup runs
+under a separate wait budget to bound shutdown when the database is
+unreachable. A late heartbeat cannot initiate re-registration after
+observing shutdown. Restart requires all previous pollers, maintenance
+executors and cleanup to have exited.

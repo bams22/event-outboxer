@@ -73,7 +73,7 @@ public final class OutboxerTarget implements BenchmarkTarget {
                         PUBLISHER_ID,
                         true,
                         null,
-                        false);
+                        null);
         WorkerFleet fleet =
                 environment.scenario().fleet() == FleetMode.FORKED
                         ? new ForkedFleet(environment)
@@ -81,7 +81,9 @@ public final class OutboxerTarget implements BenchmarkTarget {
         return new Session(environment, publisher, fleet);
     }
 
-    /** One open target: the publisher context plus the fleet. */
+    /**
+     * One open target containing the publisher context and the fleet.
+     */
     private static final class Session implements TargetSession {
 
         private final BenchmarkEnvironment env;

@@ -13,8 +13,7 @@ import io.github.bams22.outboxer.api.handle.FailureContext;
 import io.github.bams22.outboxer.api.handle.FailureDecision;
 import io.github.bams22.outboxer.api.handle.FailureHandler;
 import java.util.Objects;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.slf4j.event.Level;
 
 /**
@@ -23,9 +22,8 @@ import org.slf4j.event.Level;
  *
  * @param <T> payload type
  */
+@Slf4j
 public final class LogFailureHandler<T> implements FailureHandler<T> {
-
-    private static final Logger LOG = LoggerFactory.getLogger(LogFailureHandler.class);
 
     private final Level level;
     private final FailureHandler<T> delegate;
@@ -46,8 +44,8 @@ public final class LogFailureHandler<T> implements FailureHandler<T> {
 
     @Override
     public FailureDecision onFailure(FailureContext<T> ctx) {
-        if (LOG.isEnabledForLevel(level)) {
-            LOG.atLevel(level)
+        if (log.isEnabledForLevel(level)) {
+            log.atLevel(level)
                     .addArgument(ctx.event().id())
                     .addArgument(ctx.event().eventType())
                     .addArgument(ctx.attempt())

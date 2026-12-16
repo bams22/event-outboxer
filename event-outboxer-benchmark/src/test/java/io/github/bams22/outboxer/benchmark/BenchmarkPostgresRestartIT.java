@@ -40,6 +40,7 @@ class BenchmarkPostgresRestartIT {
         assertThat(report.chaos())
                 .extracting(ChaosEvent::kind)
                 .containsExactly(ChaosEvent.Kind.POSTGRES_RESTARTED);
+        assertThat(report.chaos().getFirst().progress()).isBetween(120L, 599L);
         assertThat(report.processing().drained()).isTrue();
         assertThat(report.invariants().lost()).isZero();
         assertThat(report.invariants().unexplainedDuplicates()).isZero();

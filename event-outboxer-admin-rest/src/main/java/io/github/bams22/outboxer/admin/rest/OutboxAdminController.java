@@ -26,11 +26,14 @@ import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.spi.OutboxAdmin.ReplayAllResult;
 import io.github.bams22.outboxer.spi.OutboxAdmin.ReplayOutcome;
+import io.github.bams22.outboxer.spi.OutboxDiagnostics;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -61,10 +64,17 @@ public class OutboxAdminController {
 
     private final OutboxAdmin admin;
     private final EventStore store;
+    private OutboxDiagnostics diagnostics;
 
     public OutboxAdminController(OutboxAdmin admin, EventStore store) {
         this.admin = Objects.requireNonNull(admin, "admin must not be null");
         this.store = Objects.requireNonNull(store, "store must not be null");
+        this.diagnostics = () -> OutboxDiagnostics.pendingTypes(store.metricsSnapshot(), null);
+    }
+
+    @Autowired(required = false)
+    void diagnostics(OutboxDiagnostics diagnostics) {
+        this.diagnostics = diagnostics;
     }
 
     /** Page of events; defaults to the DISABLED backlog, newest first. */
@@ -78,7 +88,17 @@ public class OutboxAdminController {
         return EventPageResponse.of(page, limit);
     }
 
-    /** Single event: the active table first, then the archive. */
+    /**
+     * Backlog including types with no local poller. Uses the same authority as event lookup.
+     */
+    @GetMapping("/pending-types")
+    public Map<String, List<OutboxDiagnostics.PendingType>> pendingTypes() {
+        return Map.of("types", diagnostics.pendingTypes());
+    }
+
+    /**
+     * Single event from the active table or archive.
+     */
     @GetMapping("/events/{id}")
     public ResponseEntity<Object> event(@PathVariable UUID id) {
         Optional<Event> active = store.findById(id);

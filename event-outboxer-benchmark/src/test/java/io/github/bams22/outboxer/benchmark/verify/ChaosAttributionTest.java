@@ -25,6 +25,19 @@ class ChaosAttributionTest {
     private final InvariantChecker checker = new InvariantChecker();
 
     @Test
+    void progressAtTheFaultIncludesEventsThatFinishedSinceTheLastPoll() {
+        ChaosEvent kill = new ChaosEvent(ChaosEvent.Kind.WORKER_KILLED, KILL, 1, List.of("w0"), "");
+        List<Handling> ledger =
+                List.of(
+                        ok(0, "w0", KILL.minusSeconds(1)),
+                        ok(0, "w1", KILL.minusMillis(2)),
+                        ok(1, "w2", KILL.minusMillis(1)),
+                        ok(2, "w2", KILL.plusSeconds(1)));
+
+        assertThat(kill.withLedgerProgress(ledger).progress()).isEqualTo(2);
+    }
+
+    @Test
     void duplicateByKilledWorkerJustBeforeTheKillIsAttributable() {
         List<Handling> ledger =
                 List.of(

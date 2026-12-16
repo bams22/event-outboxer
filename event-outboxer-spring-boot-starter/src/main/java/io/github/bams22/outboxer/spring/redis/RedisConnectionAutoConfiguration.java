@@ -45,6 +45,11 @@ import org.springframework.context.annotation.Conditional;
 @Conditional(OnOutboxRedisConfiguredCondition.class)
 @ConditionalOnMissingBean(StatefulRedisConnection.class)
 @EnableConfigurationProperties(OutboxProperties.class)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisConnectionAutoConfiguration {
 
     @Bean

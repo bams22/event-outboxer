@@ -121,6 +121,13 @@ class PostgresEventStoreArchiveIT {
         assertThat(countArchiveRows(stale.id())).isZero();
         assertThat(store.findById(stale.id()).orElseThrow().status())
                 .isEqualTo(EventStatus.PROCESSING);
+
+        assertThat(archiveAdmin().replayAllFromArchive("ARCHIVE_T", null, null, 2, null).replayed())
+                .isEqualTo(2);
+        assertThat(store.findById(a.id()).orElseThrow().version())
+                .isEqualTo(a.claimedVersion() + 1);
+        assertThat(store.findById(b.id()).orElseThrow().version())
+                .isEqualTo(b.claimedVersion() + 1);
     }
 
     @Test

@@ -38,6 +38,7 @@ import io.github.bams22.outboxer.domain.PendingEvent;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.domain.exception.AwaitInTransactionException;
+import io.github.bams22.outboxer.domain.exception.InvariantViolationException;
 import io.github.bams22.outboxer.domain.exception.NoEventHandlersException;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
@@ -466,6 +467,35 @@ class OutboxEngineIntegrationTest {
 
         assertThat(engine.tracker().state(id)).isEqualTo(TrackedState.ABSENT);
         verify(admin).findInArchive(id);
+    }
+
+    @Test
+    void rejectsDifferentWriteSerializersWithTheSameFormat() {
+        assertThatThrownBy(
+                        () ->
+                                fastEngine()
+                                        .publishOnly(true)
+                                        .writeSerializerOverride(
+                                                "ORDER", new StringEventSerializer())
+                                        .build())
+                .isInstanceOf(InvariantViolationException.class)
+                .hasMessageContaining("duplicate serializer format");
+    }
+
+    @Test
+    void allowsOneSerializerInstanceToWriteMultipleEventTypes() {
+        var serializer = new StringEventSerializer();
+        engine =
+                fastEngine()
+                        .publishOnly(true)
+                        .eventSerializer(serializer)
+                        .additionalSerializers(serializer)
+                        .writeSerializerOverride("ORDER", serializer)
+                        .writeSerializerOverride("CUSTOMER", serializer)
+                        .build();
+
+        UUID id = engine.publisher().publish(EventType.of("ORDER", String.class), "payload");
+        assertThat(store.findById(id)).isPresent();
     }
 
     private OutboxEngineBuilder fastEngine() {

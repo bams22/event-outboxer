@@ -34,9 +34,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * PostgreSQL {@link OutboxAdmin}. Query shapes are documented in STORAGE.md §Admin operations;
@@ -62,12 +61,11 @@ import org.slf4j.LoggerFactory;
  * it wires; plain-Java wiring that calls the admin inside its own transaction should invalidate
  * once it has committed.
  *
- * <p>{@link #findInArchive} and {@link #purgeArchive} require the archive migration (V002) to be
- * applied; calling them without it surfaces as an {@link EventStoreException}.
+ * <p>Archive operations require the archive migrations through V010. A missing table or column
+ * surfaces as an {@link EventStoreException}.
  */
+@Slf4j
 public final class PostgresOutboxAdmin implements OutboxAdmin {
-
-    private static final Logger log = LoggerFactory.getLogger(PostgresOutboxAdmin.class);
 
     private static final String REENABLE_SET =
             " SET status = 'PENDING', attempts = 0, claimed_by = NULL, claimed_at = NULL, version ="
@@ -163,9 +161,16 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
             sub.append(" AND created_at < ?");
             params.add(Timestamp.from(createdBefore));
         }
-        sub.append(" LIMIT ?");
+        sub.append(" ORDER BY created_at, id LIMIT ? FOR UPDATE SKIP LOCKED");
         params.add(limit);
-        String sql = "UPDATE " + tables.events() + REENABLE_SET + "WHERE id IN (" + sub + ")";
+        String sql =
+                "WITH candidates AS ("
+                        + sub
+                        + ") UPDATE "
+                        + tables.events()
+                        + " e"
+                        + REENABLE_SET
+                        + "FROM candidates c WHERE e.id = c.id AND e.status = 'DISABLED'";
         try {
             int rows = jdbc.update(sql, bind(params));
             invalidateIfChanged(rows);
@@ -189,9 +194,14 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
             sub.append(" AND event_type = ?");
             params.add(eventType);
         }
-        sub.append(" LIMIT ?");
+        sub.append(" ORDER BY created_at, id LIMIT ? FOR UPDATE SKIP LOCKED");
         params.add(limit);
-        String sql = "DELETE FROM " + tables.events() + " WHERE id IN (" + sub + ")";
+        String sql =
+                "WITH candidates AS ("
+                        + sub
+                        + ") DELETE FROM "
+                        + tables.events()
+                        + " e USING candidates c WHERE e.id = c.id AND e.status = 'DISABLED'";
         try {
             int rows = jdbc.update(sql, bind(params));
             invalidateIfChanged(rows);
@@ -206,11 +216,12 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
         Objects.requireNonNull(archivedBefore, "archivedBefore must not be null");
         requirePositive(limit);
         String sql =
-                "DELETE FROM "
+                "WITH candidates AS (SELECT id FROM "
                         + tables.archive()
-                        + " WHERE id IN (SELECT id FROM "
+                        + " WHERE archived_at < ? ORDER BY archived_at LIMIT ? FOR UPDATE SKIP"
+                        + " LOCKED) DELETE FROM "
                         + tables.archive()
-                        + " WHERE archived_at < ? LIMIT ?)";
+                        + " a USING candidates c WHERE a.id = c.id";
         try {
             return jdbc.update(
                     sql,
@@ -309,7 +320,12 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
      * if a due {@code PENDING} event with the same key exists the next claim collapses the two.
      *
      * <p>{@code src} is {@code MATERIALIZED} so that the cursor columns below describe the same
-     * batch the INSERT consumed.
+     * batch the INSERT consumed. Lock the archive rows before inserting, so a concurrent replay
+     * or purge cannot invalidate the selected versions. Waiting here lets a cursor see a locked
+     * row if the other transaction rolls back.
+     *
+     * <p>Replay advances the archived version even if the same worker will claim the row again.
+     * Only legacy rows without a recorded version start at zero (ADR-0033).
      *
      * <p>{@code created_at} is the moment of the replay, not the original publish time: it is the
      * column {@link #purgeDisabled} ages rows by, {@link #reenableAll} bounds on and {@link
@@ -325,11 +341,11 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
         return "WITH src AS MATERIALIZED ("
                 + "  SELECT "
                 + IMMUTABLE_COLUMNS
-                + ", archived_at FROM "
+                + ", archived_at, version FROM "
                 + tables.archive()
                 + " "
                 + srcWhere
-                + "), blocked AS ("
+                + " FOR UPDATE), blocked AS ("
                 + "  SELECT s.id FROM src s WHERE EXISTS (SELECT 1 FROM "
                 + tables.events()
                 + " e WHERE e.id = s.id)"
@@ -343,7 +359,7 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
                 + IMMUTABLE_COLUMNS
                 + ", 0, 'PENDING', now(), now(), '"
                 + REPLAY_REASON
-                + "', 0 FROM src"
+                + "', COALESCE(version + 1, 0) FROM src"
                 + "  WHERE id NOT IN (SELECT id FROM blocked)"
                 + "  RETURNING id"
                 + "), del AS ("

@@ -56,6 +56,9 @@ public class OutboxProbeGroupsEnvironmentPostProcessor
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment env, SpringApplication application) {
+        if (!"true".equalsIgnoreCase(env.getProperty("event-outboxer.enabled", "true"))) {
+            return;
+        }
         List<String> groups = readProbeGroups(env);
         if (groups.isEmpty()) {
             return;

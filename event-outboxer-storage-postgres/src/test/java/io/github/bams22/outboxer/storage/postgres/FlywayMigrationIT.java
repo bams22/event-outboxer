@@ -42,7 +42,7 @@ class FlywayMigrationIT {
     }
 
     @Test
-    void rerunningMigrationIsIdempotent() {
+    void flywaySkipsVersionsAlreadyRecordedInHistory() {
         Flyway flyway =
                 Flyway.configure()
                         .dataSource(PostgresTestEnvironment.dataSource())
@@ -52,9 +52,8 @@ class FlywayMigrationIT {
                         .placeholders(Map.of("eventOutboxerSchema", SCHEMA))
                         .load();
 
-        // Second migrate call should be a no-op and succeed.
-        flyway.migrate();
-        flyway.migrate();
+        // The shared environment already applied the migrations.
+        assertThat(flyway.migrate().migrationsExecuted).isZero();
     }
 
     private static void assertTableExists(Statement st, String schema, String table)

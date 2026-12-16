@@ -10,20 +10,31 @@
 package io.github.bams22.outboxer.spring.flyway;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
+import liquibase.Contexts;
+import liquibase.LabelExpression;
+import liquibase.Liquibase;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
+import org.flywaydb.core.api.exception.FlywayValidateException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,13 +62,15 @@ class OutboxFlywayUpgradeIT {
                     .withUsername("outboxer")
                     .withPassword("outboxer");
 
-    /** Highest outbox migration a ≤ 0.4.0 install applied — the documented baseline version. */
+    /**
+     * Highest outbox migration a ≤ 0.4.0 install applied.
+     */
     private static final String LEGACY_HIGHEST_VERSION = "7";
 
     static HikariDataSource dataSource;
 
     @BeforeAll
-    static void legacyInstall() {
+    static void legacyInstall() throws SQLException {
         dataSource = new HikariDataSource();
         dataSource.setJdbcUrl(POSTGRES.getJdbcUrl());
         dataSource.setUsername(POSTGRES.getUsername());
@@ -67,7 +80,7 @@ class OutboxFlywayUpgradeIT {
         // What a ≤ 0.4.0 deployment left behind: the outbox migrations that shipped back then
         // (V001…V007) recorded in the application's own history table, tables present in
         // event_outboxer. target=7 freezes the fixture there — everything the running jar adds on
-        // top (V008, V009) must be left for the upgrade to apply.
+        // top (V008–V010) must be left for the upgrade to apply.
         Flyway.configure()
                 .dataSource(dataSource)
                 .locations(
@@ -79,12 +92,185 @@ class OutboxFlywayUpgradeIT {
                 .load()
                 .migrate();
 
-        assertThat(archiveColumns()).doesNotContain("dedup_key");
+        assertThat(archiveColumns()).doesNotContain("dedup_key", "version");
     }
 
     @AfterAll
     static void close() {
         dataSource.close();
+    }
+
+    private static FluentConfiguration migrations(String schema) {
+        return Flyway.configure()
+                .dataSource(dataSource)
+                .locations(
+                        OutboxFlywayLocations.CORE,
+                        OutboxFlywayLocations.ARCHIVE,
+                        OutboxFlywayLocations.LOCK)
+                .schemas(schema)
+                .placeholders(Map.of("eventOutboxerSchema", schema));
+    }
+
+    @Test
+    void preProvisionedSchemaRequiresNoCreatePrivilegeOnTheDatabase() throws SQLException {
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            st.execute("CREATE ROLE schema_owner");
+            st.execute("CREATE SCHEMA provided AUTHORIZATION schema_owner");
+        }
+        // SET ROLE belongs to fresh migration connections, outside the shared test pool.
+        var flyway =
+                migrations("provided")
+                        .dataSource(
+                                POSTGRES.getJdbcUrl(),
+                                POSTGRES.getUsername(),
+                                POSTGRES.getPassword())
+                        .initSql("SET ROLE schema_owner")
+                        .load();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(10);
+    }
+
+    @Test
+    void manualChecksumUpgradeOnlyAcceptsReleasedScripts() throws Exception {
+        String schema = "checksum_outbox";
+        var config = migrations(schema);
+        config.target("9").load().migrate();
+        // Recreate the checksums in an installation of 0.10.0, including the optional lease lane.
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            assertThat(
+                            st.executeUpdate(
+                                    """
+                                    UPDATE checksum_outbox.flyway_schema_history
+                                    SET checksum = (ARRAY[816058464, -1689026511, 1768941152, -979104087,
+                                        852237924, -2068661923, 1078980535, 1785112549, 1269824569])[version::int]
+                                    WHERE type = 'SQL'
+                                    """))
+                    .isEqualTo(9);
+        }
+        var current = config.target(MigrationVersion.LATEST).load();
+        assertThatThrownBy(current::migrate).isInstanceOf(FlywayValidateException.class);
+        var upgrade =
+                new ClassPathResource("event-outboxer/upgrade/0.11.0-flyway.sql")
+                        .getContentAsString(StandardCharsets.UTF_8)
+                        .replace(
+                                "event_outboxer.flyway_schema_history",
+                                schema + ".flyway_schema_history");
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            assertThat(st.executeUpdate(upgrade)).isEqualTo(9);
+            assertThat(st.executeUpdate(upgrade)).isZero();
+        }
+        assertThat(current.migrate().migrationsExecuted).isOne();
+        current.validate();
+
+        // The pre-coalescing V004, application migrations, failed attempts and baselines
+        // must never be treated as an applied 0.10.0 script.
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            st.executeUpdate(
+                    """
+                    UPDATE checksum_outbox.flyway_schema_history SET checksum = -441136437 WHERE version = '004';
+                    UPDATE checksum_outbox.flyway_schema_history SET checksum = 816058464, script = 'V001__orders.sql' WHERE version = '001';
+                    UPDATE checksum_outbox.flyway_schema_history SET checksum = -1689026511, success = false WHERE version = '002';
+                    UPDATE checksum_outbox.flyway_schema_history SET checksum = 1768941152, type = 'BASELINE' WHERE version = '003';
+                    """);
+            assertThat(st.executeUpdate(upgrade)).isZero();
+        }
+        assertThatThrownBy(current::validate).isInstanceOf(FlywayValidateException.class);
+    }
+
+    @Test
+    void replayAllScriptsWithIndependentHistoriesPreservesDataAndConstraints() throws Exception {
+        String schema = "replay_outbox";
+        var config = migrations(schema);
+        config.target("5").load().migrate();
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            st.execute(
+                    """
+                    -- Resume partially applied payload migrations in this schema only.
+                    ALTER TABLE replay_outbox.events ADD COLUMN payload_format VARCHAR(64);
+                    ALTER TABLE replay_outbox.event_archive ADD COLUMN payload_binary BYTEA;
+                    INSERT INTO replay_outbox.workers (worker_id, host) VALUES ('old', 'test');
+                    INSERT INTO replay_outbox.events (id, event_type, payload, payload_class, status)
+                    VALUES (gen_random_uuid(), 'A', '{}', 'Json', 'PENDING');
+                    INSERT INTO replay_outbox.event_archive
+                        (id, event_type, payload, payload_class, priority, attempts, created_at, run_at, archived_by)
+                    VALUES (gen_random_uuid(), 'A', '{}', 'Json', 0, 1, now(), now(), 'old');
+                    INSERT INTO replay_outbox.entity_locks (lock_key, owner_token, acquired_at, expires_at)
+                    VALUES ('order', 'owner', now(), now() + interval '1 hour');
+                    """);
+        }
+        config.target(MigrationVersion.LATEST).load().migrate();
+        assertThat(
+                        OutboxFlywayIT.strings(
+                                dataSource,
+                                """
+                                SELECT payload_format FROM replay_outbox.events
+                                UNION ALL SELECT payload_format FROM replay_outbox.event_archive
+                                """))
+                .containsExactly("jackson-json", "jackson-json");
+        try (var conn = dataSource.getConnection();
+                var st = conn.createStatement()) {
+            st.execute(
+                    """
+                    INSERT INTO replay_outbox.events
+                        (id, event_type, payload_binary, payload_format, payload_class, status, version, dedup_key)
+                    VALUES (gen_random_uuid(), 'B', 'bytes', 'protobuf', 'Bytes', 'PENDING', 12, 'key');
+                    INSERT INTO replay_outbox.event_archive
+                        (id, event_type, payload_binary, payload_format, payload_class, priority,
+                         attempts, created_at, run_at, archived_by, version, dedup_key)
+                    VALUES (gen_random_uuid(), 'B', 'bytes', 'protobuf', 'Bytes', 0, 3, now(), now(), 'old', 17, 'key');
+                    """);
+        }
+
+        var original = snapshot();
+        assertThat(original)
+                .anyMatch(row -> row.startsWith("events_payload_exactly_one:"))
+                .anyMatch(row -> row.startsWith("event_archive_payload_exactly_one:"));
+        // Force actual execution of every script. A second migrate() with the original
+        // history table would only check the recorded checksums.
+        var replay =
+                config.table("replay_history").baselineOnMigrate(true).baselineVersion("0").load();
+        assertThat(replay.migrate().migrationsExecuted).isEqualTo(10);
+        assertThat(snapshot()).isEqualTo(original);
+        for (String lane : List.of("core", "archive", "lock")) {
+            try (var conn = dataSource.getConnection();
+                    var resources = new ClassLoaderResourceAccessor();
+                    var liquibase =
+                            new Liquibase(
+                                    "db/changelog/outbox/" + lane + "/changelog.xml",
+                                    resources,
+                                    new JdbcConnection(conn))) {
+                liquibase.setChangeLogParameter("eventOutboxerSchema", schema);
+                liquibase.update(new Contexts(), new LabelExpression());
+            }
+        }
+        assertThat(
+                        OutboxFlywayIT.strings(
+                                dataSource, "SELECT count(*) FROM public.databasechangelog"))
+                .containsExactly("10");
+        assertThat(snapshot()).isEqualTo(original);
+    }
+
+    private static List<String> snapshot() throws SQLException {
+        return OutboxFlywayIT.strings(
+                dataSource,
+                """
+                SELECT to_jsonb(e)::text FROM replay_outbox.events e
+                UNION ALL SELECT to_jsonb(a)::text FROM replay_outbox.event_archive a
+                UNION ALL SELECT to_jsonb(l)::text FROM replay_outbox.entity_locks l
+                UNION ALL SELECT to_jsonb(w)::text FROM replay_outbox.workers w
+                UNION ALL SELECT conname || ':' || oid FROM pg_constraint
+                    WHERE connamespace = 'replay_outbox'::regnamespace
+                      AND conrelid IN ('replay_outbox.events'::regclass, 'replay_outbox.event_archive'::regclass,
+                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass)
+                UNION ALL SELECT indexrelid::text FROM pg_index
+                    WHERE indrelid IN ('replay_outbox.events'::regclass, 'replay_outbox.event_archive'::regclass,
+                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass)
+                ORDER BY 1
+                """);
     }
 
     @Test
@@ -127,31 +313,39 @@ class OutboxFlywayUpgradeIT {
                                             // version as written in its filename ("008"); the
                                             // BASELINE row carries the configured property value.
                                             Map.of("version", "008", "type", "SQL"),
-                                            Map.of("version", "009", "type", "SQL"));
+                                            Map.of("version", "009", "type", "SQL"),
+                                            Map.of("version", "010", "type", "SQL"));
                             // The whole point of the recipe: the migration the running jar needs
                             // is applied on top of the baseline, not hidden by it.
-                            assertThat(archiveColumns()).contains("dedup_key");
+                            assertThat(archiveColumns()).contains("dedup_key", "version");
                         });
 
         runner.run(
                 ctx -> {
                     assertThat(ctx).hasNotFailed();
-                    assertThat(history()).hasSize(3);
+                    assertThat(history()).hasSize(4);
                 });
     }
 
-    private static List<String> archiveColumns() {
-        return new JdbcTemplate(dataSource)
-                .queryForList(
-                        "SELECT column_name FROM information_schema.columns WHERE table_schema ="
-                                + " 'event_outboxer' AND table_name = 'event_archive'",
-                        String.class);
+    private static List<String> archiveColumns() throws SQLException {
+        return OutboxFlywayIT.strings(
+                dataSource,
+                "SELECT column_name FROM information_schema.columns WHERE table_schema ="
+                        + " 'event_outboxer' AND table_name = 'event_archive'");
     }
 
-    private static List<Map<String, Object>> history() {
-        return new JdbcTemplate(dataSource)
-                .queryForList(
-                        "SELECT version, type FROM event_outboxer.flyway_schema_history"
-                                + " ORDER BY installed_rank");
+    private static List<Map<String, String>> history() throws SQLException {
+        var entries = new ArrayList<Map<String, String>>();
+        try (var connection = dataSource.getConnection();
+                var statement = connection.createStatement();
+                var rows =
+                        statement.executeQuery(
+                                "SELECT version, type FROM event_outboxer.flyway_schema_history"
+                                        + " ORDER BY installed_rank")) {
+            while (rows.next()) {
+                entries.add(Map.of("version", rows.getString(1), "type", rows.getString(2)));
+            }
+        }
+        return entries;
     }
 }

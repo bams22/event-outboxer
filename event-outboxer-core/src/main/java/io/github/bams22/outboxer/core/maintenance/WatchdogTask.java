@@ -25,9 +25,8 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Scans the {@link InFlightRegistry} every tick and force-reclaims entries whose handler has been
@@ -49,9 +48,8 @@ import org.slf4j.LoggerFactory;
  * <p><b>Construction.</b> {@code WatchdogTask.builder()} — see the constructor for required
  * collaborators and defaults.
  */
+@Slf4j
 public final class WatchdogTask implements Runnable {
-
-    private static final Logger log = LoggerFactory.getLogger(WatchdogTask.class);
 
     private final InFlightRegistry inFlight;
     private final EventStore store;

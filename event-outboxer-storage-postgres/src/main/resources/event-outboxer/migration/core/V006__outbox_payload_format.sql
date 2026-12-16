@@ -12,9 +12,9 @@
 
 ALTER TABLE ${eventOutboxerSchema}.events ALTER COLUMN payload DROP NOT NULL;
 
-ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN payload_binary BYTEA;
+ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN IF NOT EXISTS payload_binary BYTEA;
 
-ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN payload_format VARCHAR(64);
+ALTER TABLE ${eventOutboxerSchema}.events ADD COLUMN IF NOT EXISTS payload_format VARCHAR(64);
 
 -- Backfill before NOT NULL: every pre-existing row was written by the Jackson
 -- serializer — the only implementation shipped before this migration (ADR-0011).
@@ -22,5 +22,17 @@ UPDATE ${eventOutboxerSchema}.events SET payload_format = 'jackson-json' WHERE p
 
 ALTER TABLE ${eventOutboxerSchema}.events ALTER COLUMN payload_format SET NOT NULL;
 
-ALTER TABLE ${eventOutboxerSchema}.events ADD CONSTRAINT events_payload_exactly_one
-    CHECK ((payload IS NULL) <> (payload_binary IS NULL));
+-- Constraint names can recur in other schemas. Keep an existing check in place.
+DO $outbox$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conrelid = '${eventOutboxerSchema}.events'::regclass
+          AND conname = 'events_payload_exactly_one'
+    ) THEN
+        ALTER TABLE ${eventOutboxerSchema}.events
+            ADD CONSTRAINT events_payload_exactly_one
+            CHECK ((payload IS NULL) <> (payload_binary IS NULL));
+    END IF;
+END
+$outbox$;

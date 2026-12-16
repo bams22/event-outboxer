@@ -54,6 +54,11 @@ import org.springframework.core.env.MapPropertySource;
         havingValue = "true",
         matchIfMissing = true)
 @EnableConfigurationProperties(StreamRelayProperties.class)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class StreamRelayAutoConfiguration {
 
     /**

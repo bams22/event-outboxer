@@ -16,7 +16,8 @@ import java.util.Objects;
 
 /**
  * Payload of {@link OutboxListener#onOrphansReclaimed(OrphansReclaimedInfo)} — fired by the
- * orphan-recovery task when it found dead workers and returned their in-flight events to PENDING.
+ * orphan-recovery task. An empty worker list denotes a separate recovery pass for aged claims
+ * whose worker records no longer exist. That pass only emits a notification on a non-zero count.
  *
  * @param deadWorkers worker ids identified as dead in this run (defensively copied)
  * @param eventCount total number of events returned to PENDING across those workers

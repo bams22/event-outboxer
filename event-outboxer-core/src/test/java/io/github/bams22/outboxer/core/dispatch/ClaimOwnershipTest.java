@@ -10,14 +10,17 @@
 package io.github.bams22.outboxer.core.dispatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.bams22.outboxer.api.handle.*;
+import io.github.bams22.outboxer.core.support.ForwardingEventStore;
 import io.github.bams22.outboxer.core.support.StringEventSerializer;
 import io.github.bams22.outboxer.domain.*;
 import io.github.bams22.outboxer.spi.*;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.Test;
 
@@ -79,6 +82,104 @@ class ClaimOwnershipTest {
                 .serializerRegistry(
                         EventSerializerRegistry.of(List.of(new StringEventSerializer())))
                 .build();
+    }
+
+    @Test
+    void selectionRechecksQueueBeforeReturningAClaimToPending() {
+        var active = claim(worker);
+        var adapter = new DelayedRecovery(active);
+        adapter.onSelect = () -> registry.queued(active);
+        adapter.resume.complete(null);
+        assertThat(registry.sweepAbandoned(adapter, Duration.ofSeconds(1), 5, worker)).isZero();
+        assertThat(adapter.entered.isDone()).isFalse();
+        dispatcher(false).dispatch(active);
+        assertThat(handled).hasValue(1);
+    }
+
+    @Test
+    void onlyReservedAttemptWaitsThenRechecksOwnership() throws Exception {
+        dispatchDuringReclaim(false);
+    }
+
+    @Test
+    void failureClearsReservationSoAttemptCanProceed() throws Exception {
+        dispatchDuringReclaim(true);
+    }
+
+    private void dispatchDuringReclaim(boolean fail) throws Exception {
+        var active = claim(worker);
+        var adapter = new DelayedRecovery(active);
+        adapter.fail = fail;
+        var dispatcher = dispatcher(false);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var sweep =
+                    pool.submit(
+                            () ->
+                                    registry.sweepAbandoned(
+                                            adapter, Duration.ofSeconds(1), 5, worker));
+            try {
+                adapter.entered.get(2, TimeUnit.SECONDS);
+                var attempt = pool.submit(() -> dispatcher.dispatch(active));
+                var another =
+                        pool.submit(
+                                () ->
+                                        registry.register(
+                                                new InFlightRegistry.Entry(
+                                                        active.id(),
+                                                        "T",
+                                                        worker,
+                                                        active.claimedVersion() + 2,
+                                                        now.get(),
+                                                        new DispatchHandle(
+                                                                Thread.currentThread()))));
+                another.get(2, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> attempt.get(100, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                adapter.resume.complete(null);
+                attempt.get(2, TimeUnit.SECONDS);
+                if (fail) {
+                    assertThatThrownBy(() -> sweep.get(2, TimeUnit.SECONDS))
+                            .hasCauseInstanceOf(IllegalStateException.class);
+                    assertThat(handled).hasValue(1);
+                } else {
+                    assertThat(sweep.get(2, TimeUnit.SECONDS)).isOne();
+                    assertThat(handled).hasValue(0);
+                }
+            } finally {
+                adapter.resume.complete(null);
+            }
+        }
+    }
+
+    private final class DelayedRecovery extends ForwardingEventStore implements LocalClaimRecovery {
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        final CompletableFuture<Void> resume = new CompletableFuture<>();
+        private final ClaimedEvent target;
+        Runnable onSelect = () -> {};
+        boolean fail;
+
+        DelayedRecovery(ClaimedEvent target) {
+            super(ClaimOwnershipTest.this.store);
+            this.target = target;
+            now.updateAndGet(t -> t.plus(Duration.ofHours(1)));
+        }
+
+        public Optional<LocalClaimRecovery> localClaimRecovery() {
+            return Optional.of(this);
+        }
+
+        public List<Candidate> find(Duration age, int limit, WorkerId owner, Set<UUID> ignored) {
+            onSelect.run();
+            return List.of(new Candidate(target.id(), target.claimedVersion()));
+        }
+
+        public int reclaim(Duration age, WorkerId owner, List<Candidate> candidates) {
+            entered.complete(null);
+            resume.join();
+            if (fail) throw new IllegalStateException("storage failed");
+            Candidate c = candidates.getFirst();
+            return store.forceReclaim(c.id(), owner, c.version(), now.get()) ? 1 : 0;
+        }
     }
 
     @Test
@@ -231,7 +332,7 @@ class ClaimOwnershipTest {
                             }
                         });
         dispatcher.queued(claimed);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> dispatcher.dispatch(claimed))
+        assertThatThrownBy(() -> dispatcher.dispatch(claimed))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(registry.size()).isZero();
         now.updateAndGet(t -> t.plus(Duration.ofDays(1)));

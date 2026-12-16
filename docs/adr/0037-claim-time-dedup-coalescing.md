@@ -179,11 +179,14 @@ dup AS (                                           -- its due duplicates, in and
     WHERE d.event_type = :type AND d.status = 'PENDING' AND d.run_at <= now()
       AND d.id <> k.id LIMIT :cap FOR UPDATE OF d SKIP LOCKED),
 gone AS (DELETE FROM events e USING dup WHERE e.id = dup.id
-         RETURNING e.id, e.dedup_key, e.trace_context /* + archive columns */)
-UPDATE events e SET status = 'PROCESSING', claimed_by = :worker, claimed_at = now(),
-       version = version + 1
-FROM picked WHERE e.id = picked.id AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = e.id)
-RETURNING ...
+         RETURNING e.id, e.dedup_key, e.trace_context /* + archive columns */),
+claimed AS (
+    UPDATE events e SET status = 'PROCESSING', claimed_by = :worker, claimed_at = now(),
+           version = version + 1
+    FROM picked WHERE e.id = picked.id
+      AND (picked.dedup_key IS NULL OR picked.id IN (SELECT id FROM keep))
+    RETURNING e.*)
+SELECT * FROM claimed ORDER BY priority DESC, run_at
 ```
 
 - `DISTINCT ON` is legal in `keep` because the locking already
@@ -200,9 +203,11 @@ RETURNING ...
   another worker's batch runs there — redundant runs are bounded by
   the number of workers claiming the type concurrently, not by the
   size of the burst.
-- Every row is touched by exactly one data-modifying sub-statement
-  (`gone` deletes the duplicates, the UPDATE claims the rest), as
-  PostgreSQL requires.
+- Since 0.11, only elected representatives and keyless candidates
+  enter `PROCESSING`. `gone` and `claimed` are disjoint. Rows beyond
+  the cap stay pending even within `picked`. An explicit final sort
+  preserves batch order independently of the update plan. Parallel
+  handlers can still finish in any order.
 - The sweep is capped at **1 000 rows per claim** (`:cap`, a constant
   of the adapter, not a property). The spike reached the cap at 5 ms
   per statement; whatever is left is swept by the next claim of the

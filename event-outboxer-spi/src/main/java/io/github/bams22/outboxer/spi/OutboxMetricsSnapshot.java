@@ -67,7 +67,7 @@ public record OutboxMetricsSnapshot(
     }
 
     /**
-     * Per-event-type breakdown of the outbox state. One instance per registered event type that has
+     * Per-event-type breakdown of the outbox state. One instance per persisted event type that has
      * at least one row in the store at snapshot time.
      *
      * @param eventType non-blank event-type string

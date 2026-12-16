@@ -233,7 +233,9 @@ on top — boundaries merge.
 | `event_outboxer.workers.registered` | counter | — | once per `OutboxEngine.start()` (and once per heartbeat-driven re-registration after a peer reaped the row) | increases by 1 per app restart (and per replica) |
 | `event_outboxer.workers.graceful_stops` | counter | — | once per graceful shutdown, after `workers.graceful_stop = TRUE` | equal to `workers.registered` over long windows means no crashes |
 | `event_outboxer.heartbeat.failed` | counter | — | `WorkerRegistry.heartbeat(...)` threw or returned `false` | DB connectivity hiccup — sustained non-zero triggers orphan recovery from peers. Pair with the `heartbeat.last_success_age_seconds` gauge, which also catches the failure mode this counter cannot: a stalled maintenance scheduler |
-| `event_outboxer.orphans.reclaimed` | counter | — | `OrphanRecoveryTask` reclaimed at least one event; value is the number of events moved back to `PENDING` | positive means a peer crashed and this instance took over |
+| `event_outboxer.orphans.missing_owner` | counter | — | aged claims returned to pending without an owner row | subset of `orphans.reclaimed`, investigate repeated growth |
+| `event_outboxer.maintenance.duration` | timer | `task`, `result` | elapsed time for successful and failed maintenance runs | compare with the configured task interval |
+| `event_outboxer.orphans.reclaimed` | counter | — | `OrphanRecoveryTask` reclaimed at least one event; value is the number of events moved back to `PENDING` | includes expired workers, graceful stops and missing owners |
 | `event_outboxer.storage.errors` | counter | `operation` | a storage call failed; `operation` is a small stable set: `claim[TYPE]` (per-type claim query), `save` (publish-side insert), `finalize` (markProcessed / markForRetry / markDisabled), `release` (recovery release after a failed finalize) | any sustained rate is a DB incident. A finalize failure whose recovery release also fails increments twice (`finalize` + `release`) — two distinct failed operations, mind the double count in alerts |
 | `event_outboxer.maintenance.runs` | counter | `task`, `result` | after every run of a periodic maintenance task; `task` is `heartbeat`, `orphan_recovery`, `watchdog`, `engine_health_check`, `retention` or `stale_claim_sweeper`; `result` is `ok` or `failed` | the liveness signal for the background machinery: a sustained `failed` rate for one task deserves triage (previously these failures were WARN log lines only), and a task whose `ok` rate flatlines has silently stopped |
 | `event_outboxer.poller.polls` | counter | `event_type`, `result` | after every claim attempt of the per-type poller; `result` is `claimed` or `empty` | poll cadence and hit rate; a high `empty` share with low lag is healthy idling, a high `empty` share with growing backlog means events are scheduled in the future (backoff) |
@@ -375,7 +377,7 @@ you care about.
 | 16 | `onWorkerGracefulStop` | worker | once per graceful shutdown, after `graceful_stop = TRUE` | `workerId` |
 | 17 | `onWorkerDeregistered` | worker | once per graceful shutdown, after `DELETE FROM event_outboxer.workers` | `workerId` |
 | 18 | `onHeartbeatFailed` | worker | periodic heartbeat write threw or affected zero rows | `workerId`, `cause` |
-| 19 | `onOrphansReclaimed` | recovery | `OrphanRecoveryTask` moved ≥1 row back to `PENDING` | `deadWorkers` collection, `eventCount` |
+| 19 | `onOrphansReclaimed` | recovery | `OrphanRecoveryTask` handled expired workers or recovered aged claims with missing owners | `eventCount`, `deadWorkers` (empty for missing owners) |
 | 20 | `onStuckHandlerReclaimed` | recovery | watchdog force-reclaimed a handler exceeding `handlerMaxRuntime` | `eventId`, `eventType`, `elapsed`, `workerId`, `interrupted` (whether the handler thread was interrupted) |
 | 21 | `onStorageError` | storage | any storage call raised a `StorageException` | `operation`, `cause` |
 | 22 | `onDispatchRejected` | dispatch | per-type handler executor rejected via `RejectedExecutionException` | `eventId`, `eventType`, `cause` |
@@ -386,7 +388,7 @@ you care about.
 | 27 | `onRetentionPurged` | maintenance | retention task deleted rows past their window (fires only when ≥1 was purged) | `archivedPurged`, `disabledPurged` |
 | 28 | `onHandlerAbandoned` | recovery | fires **once** per force-reclaimed dispatch that was still running `abandonedHandlerGrace` later — its thread keeps a slot of the type's pool until it returns. `interrupted=true`: the handler ignored the interrupt (logged ERROR); `interrupted=false`: the type set `interrupt-stuck-handler: false`, so it was never asked to stop (logged WARN) | `eventId`, `eventType`, `workerId`, `threadName`, `elapsed`, `interrupted` |
 | 29 | `onEventCoalesced` | consume | a keyed event the claim swept as a duplicate of another due event with the same `(type, dedup_key)` (ADR-0037); fired by the dispatcher once per swept event, after the claim and before the representative's handler. `onEventPublished` had already fired for the swept event | `eventId` (the swept event), `coalescedIntoEventId` (the representative), `eventType`, `dedupKey` (free-form — never a metric tag) |
-| 30 | `onMaintenanceRunCompleted` | maintenance | after every run of a periodic maintenance task, OK or FAILED — fired by the scheduler's guarded wrapper, which keeps a throwing task on its schedule | `task` (stable name, safe as a tag), `result`, `cause` (null on OK) |
+| 30 | `onMaintenanceRunCompleted` | maintenance | after every run of a periodic maintenance task, OK or FAILED — fired by the scheduler's guarded wrapper, which keeps a throwing task on its schedule | `task` (stable name, safe as a tag), `result`, `cause` (null on OK), elapsed `Duration` in the two-argument overload |
 
 **Not on the bus: admin actions.** `OutboxAdmin` mutations — re-enable,
 replay from the archive, purge of `DISABLED` rows or of the archive —
@@ -725,3 +727,20 @@ after force-reclaim`). The engine is `UP` — this is not a crash.
 - [docs/CONFIGURATION.md](CONFIGURATION.md) — every tunable property.
 - [docs/TESTING.md](TESTING.md) — asserting over the same signals in
   your own tests via `event-outboxer-testkit`.
+
+## Pending event types
+
+Use `GET /actuator/outboxadmin/pending-types` or
+`GET /outbox-admin/pending-types` with the usual admin permissions.
+In plain Java call `engine.pendingTypes()`. Both HTTP endpoints wrap the
+list in a `types` field.
+
+```json
+{"types":[{"eventType":"OLD_ORDER","pending":12,"oldestPendingRunAt":"2026-12-15T11:00:00Z","overdueMillis":45000,"hasLocalPoller":false}]}
+```
+
+The list includes scheduled rows. The delay uses the snapshot time
+and is zero for a future `run_at`. Allow for the metrics cache TTL.
+A false flag on a publish-only node is expected. Check other worker
+roles before treating a type as unhandled. The value is null when
+there is no engine to report local pollers. No payloads are included.

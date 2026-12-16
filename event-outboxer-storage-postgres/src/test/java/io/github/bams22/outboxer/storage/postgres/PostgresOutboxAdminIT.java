@@ -18,6 +18,7 @@ import io.github.bams22.outboxer.domain.Event;
 import io.github.bams22.outboxer.domain.EventStatus;
 import io.github.bams22.outboxer.domain.PendingEvent;
 import io.github.bams22.outboxer.domain.SerializedPayload;
+import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.ArchiveCursor;
 import io.github.bams22.outboxer.spi.ClaimRequest;
 import io.github.bams22.outboxer.spi.Clock;
@@ -37,10 +38,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.PGConnection;
 
 class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
 
@@ -74,6 +81,141 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
                 PostgresTestEnvironment.connectionSupplier(),
                 PostgresStorageProperties.defaults(),
                 cache);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void disabledSweepsSkipAnUncommittedReenable(boolean purge) throws Exception {
+        UUID id = disable(publishAndClaim(TYPE_A, "poison"));
+        long disabledVersion = store.findById(id).orElseThrow().version();
+        try (Connection operator = PostgresTestEnvironment.dataSource().getConnection()) {
+            operator.setAutoCommit(false);
+            assertThat(adminOn(operator).reenable(id)).isTrue();
+            int changed =
+                    overlap(
+                            operator,
+                            false,
+                            other ->
+                                    purge
+                                            ? adminOn(other)
+                                                    .purgeDisabled(
+                                                            null, Instant.now().plusSeconds(60), 10)
+                                            : adminOn(other).reenableAll(TYPE_A, null, 10));
+            assertThat(changed).isZero();
+        }
+        Event live = store.findById(id).orElseThrow();
+        assertThat(live.status()).isEqualTo(EventStatus.PENDING);
+        assertThat(live.version()).isEqualTo(disabledVersion + 1);
+    }
+
+    @Test
+    void staleSweepSkipsAnUncommittedDisable() throws Exception {
+        ClaimedEvent claim = publishAndClaim(TYPE_A, "slow");
+        try (Connection owner = PostgresTestEnvironment.dataSource().getConnection()) {
+            owner.setAutoCommit(false);
+            assertThat(
+                            storeOn(owner)
+                                    .markDisabled(
+                                            claim.id(), WORKER, claim.claimedVersion(), "stop"))
+                    .isTrue();
+            int changed =
+                    overlap(owner, false, other -> storeOn(other).sweepStale(Duration.ZERO, 10));
+            assertThat(changed).isZero();
+        }
+        assertThat(store.findById(claim.id()).orElseThrow().status())
+                .isEqualTo(EventStatus.DISABLED);
+    }
+
+    @Test
+    void archivePurgeSkipsAnUncommittedReplay() throws Exception {
+        UUID id = archiveOne("replay", null);
+        try (Connection operator = PostgresTestEnvironment.dataSource().getConnection()) {
+            operator.setAutoCommit(false);
+            assertThat(adminOn(operator).replayFromArchive(id)).isEqualTo(ReplayOutcome.REPLAYED);
+            int changed =
+                    overlap(
+                            operator,
+                            false,
+                            other ->
+                                    adminOn(other).purgeArchive(Instant.now().plusSeconds(60), 10));
+            assertThat(changed).isZero();
+        }
+        assertThat(store.findById(id).orElseThrow().status()).isEqualTo(EventStatus.PENDING);
+    }
+
+    @Test
+    void concurrentReplayWaitsAndCannotReuseThePreviousArchiveRow() throws Exception {
+        UUID id = archiveOne("replay", null);
+        try (Connection operator = PostgresTestEnvironment.dataSource().getConnection()) {
+            operator.setAutoCommit(false);
+            assertThat(adminOn(operator).replayFromArchive(id)).isEqualTo(ReplayOutcome.REPLAYED);
+            EventStore inTx = storeOn(operator);
+            ClaimedEvent claim = inTx.claim(new ClaimRequest("ARCH_T", WORKER, 1)).getFirst();
+            assertThat(inTx.markProcessed(id, WORKER, claim.claimedVersion())).isTrue();
+
+            // The second statement sees the previous archive row in its snapshot. The first
+            // transaction replaces that row with a new one under the same id when it commits.
+            ReplayAllResult batch =
+                    overlap(
+                            operator,
+                            true,
+                            other ->
+                                    adminOn(other)
+                                            .replayAllFromArchive("ARCH_T", null, null, 10, null));
+            assertThat(batch).isEqualTo(new ReplayAllResult(0, 0, null));
+        }
+        assertThat(store.findById(id)).isEmpty();
+        assertThat(admin.findInArchive(id)).isPresent();
+    }
+
+    private static PostgresOutboxAdmin adminOn(Connection tx) {
+        return new PostgresOutboxAdmin(
+                PostgresTestEnvironment.connectionSupplier(tx),
+                PostgresStorageProperties.defaults(),
+                MetricsSnapshotCache.noop());
+    }
+
+    private static PostgresEventStore storeOn(Connection tx) {
+        return new PostgresEventStore(
+                PostgresTestEnvironment.connectionSupplier(tx),
+                PostgresStorageProperties.defaults().toBuilder().archiveEnabled(true).build(),
+                Clock.system(),
+                MetricsSnapshotCache.noop());
+    }
+
+    /**
+     * Commit only when the second session has finished or is waiting on the first. Checking
+     * the lock graph avoids relying on the two statements happening to overlap in time.
+     */
+    private static <T> T overlap(
+            Connection first, boolean shouldBlock, Function<Connection, T> action)
+            throws Exception {
+        try (Connection second = PostgresTestEnvironment.dataSource().getConnection();
+                var check =
+                        first.prepareStatement(
+                                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))");
+                var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            check.setInt(1, second.unwrap(PGConnection.class).getBackendPID());
+            var result = executor.submit(() -> action.apply(second));
+            boolean blocked = false;
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (!result.isDone() && !blocked) {
+                    if (System.nanoTime() - deadline >= 0) {
+                        throw new AssertionError("Second session never reached the locked row");
+                    }
+                    try (var rows = check.executeQuery()) {
+                        rows.next();
+                        blocked = rows.getBoolean(1);
+                    }
+                }
+            } finally {
+                first.commit();
+            }
+            T value = result.get(10, TimeUnit.SECONDS);
+            assertThat(blocked).as("second session waited on the first").isEqualTo(shouldBlock);
+            return value;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -300,7 +442,7 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
         Event replayed = store.findById(id).orElseThrow();
         assertThat(replayed.status()).isEqualTo(EventStatus.PENDING);
         assertThat(replayed.attempts()).isZero();
-        assertThat(replayed.version()).isZero();
+        assertThat(replayed.version()).isEqualTo(2);
         assertThat(replayed.claimedBy()).isNull();
         assertThat(replayed.claimedAt()).isNull();
         assertThat(replayed.lastFailReason()).isEqualTo("replayed from archive");
@@ -311,6 +453,33 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
         assertThat(replayed.createdAt()).isAfterOrEqualTo(before);
         assertThat(admin.findInArchive(id)).isEmpty();
         assertThat(countArchiveRows()).isZero();
+    }
+
+    @Test
+    void replayRejectsLateFinalizationFromTheSameWorker() {
+        ClaimedEvent stale = publishAndClaimArchiveMode("slow");
+        UUID id = stale.id();
+        Instant due = Instant.now().minusSeconds(1);
+        assertThat(archiveStore().forceReclaim(id, WORKER, stale.claimedVersion(), due)).isTrue();
+        WorkerId other = new WorkerId("replacement");
+        ClaimedEvent replacement =
+                archiveStore().claim(new ClaimRequest("ARCH_T", other, 1)).getFirst();
+        assertThat(archiveStore().markProcessed(id, other, replacement.claimedVersion())).isTrue();
+
+        assertThat(admin.replayFromArchive(id)).isEqualTo(ReplayOutcome.REPLAYED);
+        ClaimedEvent current =
+                archiveStore().claim(new ClaimRequest("ARCH_T", WORKER, 1)).getFirst();
+
+        assertThat(archiveStore().markProcessed(id, WORKER, stale.claimedVersion())).isFalse();
+        assertThat(archiveStore().markDisabled(id, WORKER, stale.claimedVersion(), "late"))
+                .isFalse();
+        assertThat(archiveStore().markForRetry(id, WORKER, stale.claimedVersion(), "late", due))
+                .isFalse();
+        assertThat(archiveStore().release(id, WORKER, stale.claimedVersion(), "late", due))
+                .isFalse();
+        assertThat(archiveStore().forceReclaim(id, WORKER, stale.claimedVersion(), due)).isFalse();
+        assertThat(current.claimedVersion()).isEqualTo(replacement.claimedVersion() + 2);
+        assertThat(archiveStore().markProcessed(id, WORKER, current.claimedVersion())).isTrue();
     }
 
     @Test
@@ -373,6 +542,10 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
                                     .containsExactly(archivedId);
                         });
         assertThat(admin.findInArchive(archivedId)).isPresent();
+        // The swept row already had a version from its first replay. The next replay must
+        // advance it even though the duplicate itself never entered PROCESSING this time.
+        assertThat(admin.replayFromArchive(archivedId)).isEqualTo(ReplayOutcome.REPLAYED);
+        assertThat(store.findById(archivedId).orElseThrow().version()).isEqualTo(3);
     }
 
     @Test

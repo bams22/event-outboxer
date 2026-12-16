@@ -26,9 +26,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Per-event-type polling loop. One {@code Poller} is created for each registered {@code
@@ -49,9 +48,8 @@ import org.slf4j.LoggerFactory;
  * <p><b>Construction.</b> {@code Poller.builder()} — see the constructor for required collaborators
  * and defaults; {@code OutboxEngineBuilder} creates one poller per handler.
  */
+@Slf4j
 public final class Poller {
-
-    private static final Logger log = LoggerFactory.getLogger(Poller.class);
 
     private final String eventType;
     private final WorkerId workerId;
@@ -63,7 +61,7 @@ public final class Poller {
     private final AdaptiveWaiter waiter;
 
     private volatile boolean running;
-    private @Nullable Thread thread;
+    private volatile @Nullable Thread thread;
     private final AtomicBoolean wakeRequested = new AtomicBoolean();
 
     /**
@@ -98,7 +96,7 @@ public final class Poller {
 
     /** Spawn the polling thread. Must be called exactly once. */
     public synchronized void start() {
-        if (running) {
+        if (running || isThreadAlive()) {
             throw new IllegalStateException("poller for '" + eventType + "' already started");
         }
         running = true;
@@ -132,7 +130,17 @@ public final class Poller {
         }
     }
 
-    /** Event type this poller serves. */
+    /**
+     * Includes a stopped poller still unwinding from a blocking claim.
+     */
+    public boolean isThreadAlive() {
+        Thread t = thread;
+        return t != null && t.isAlive();
+    }
+
+    /**
+     * Event type this poller serves.
+     */
     public String eventType() {
         return eventType;
     }
@@ -193,6 +201,7 @@ public final class Poller {
                     }
                     int requested = Math.min(config.claimBatchSize(), free);
                     int claimed = tick(requested);
+                    if (!running) break;
                     waiter.record(claimed);
                     if (claimed == requested && claimed > 0) {
                         // Full batch: the store almost certainly has more ready rows — re-poll

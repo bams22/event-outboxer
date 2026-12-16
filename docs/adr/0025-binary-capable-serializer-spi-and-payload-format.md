@@ -87,20 +87,19 @@ signature (= write serializer, auto-registered for reads); new
 
 ### 3. Schema: dual payload columns + payload_format
 
-Additive migrations V006 (events) and V007 (archive) — V001/V002 stay
-untouched (tagged releases pin their Flyway checksums; V003–V005 set
-the additive convention, V005 belongs to the lock module and Flyway
-versions are global across locations):
+V006 (events) and V007 (archive) add a binary payload column and a
+format id. Both migrations follow the same steps.
 
-```sql
-ALTER TABLE ... ALTER COLUMN payload DROP NOT NULL;
-ALTER TABLE ... ADD COLUMN payload_binary BYTEA;
-ALTER TABLE ... ADD COLUMN payload_format VARCHAR(64);
-UPDATE ... SET payload_format = 'jackson-json' WHERE payload_format IS NULL;
-ALTER TABLE ... ALTER COLUMN payload_format SET NOT NULL;
-ALTER TABLE ... ADD CONSTRAINT events_payload_exactly_one
-    CHECK ((payload IS NULL) <> (payload_binary IS NULL));
-```
+1. Allow a null JSON payload and add missing `payload_binary BYTEA` and
+   `payload_format VARCHAR(64)` columns.
+2. Backfill `jackson-json` only for rows with a null format and make the
+   format mandatory.
+3. Add a check for `(payload IS NULL) <> (payload_binary IS NULL)` if
+   the target table does not already have the named constraint.
+
+The original change added these migrations without modifying V001 or
+V002. The [0.11.0 amendment](0028-starter-managed-flyway-instance.md)
+covers the guards for repeated execution and the checksum transition.
 
 JSON payloads keep the ADR-0011 benefits (psql readability, GIN
 indexing); binary payloads are stored natively without Base64 bloat.

@@ -25,6 +25,11 @@ import org.springframework.context.annotation.Bean;
         name = "type",
         havingValue = "noop",
         matchIfMissing = true)
+@ConditionalOnProperty(
+        prefix = "event-outboxer",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class NoOpLockAutoConfiguration {
 
     @Bean

@@ -24,14 +24,15 @@ import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.domain.WorkerInfo;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.EventStore;
+import io.github.bams22.outboxer.spi.OutboxDiagnostics;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Root composition of the event-outboxer engine. Owns and sequences the lifecycle of the publisher,
@@ -41,9 +42,8 @@ import org.slf4j.LoggerFactory;
  * Spring Boot starter (P9) can wire Spring-managed collaborators without going through the
  * plain-Java builder.
  */
-public final class OutboxEngine {
-
-    private static final Logger log = LoggerFactory.getLogger(OutboxEngine.class);
+@Slf4j
+public final class OutboxEngine implements OutboxDiagnostics {
 
     private final WorkerRegistry registry;
     private final WorkerInfo workerInfo;
@@ -60,6 +60,7 @@ public final class OutboxEngine {
     private final Duration shutdownTimeout;
 
     private volatile State state = State.STOPPED;
+    private @Nullable Thread storageCleanup;
 
     /**
      * Flipped to {@code true} by {@link #markCrashed(String, Throwable)} when the background health
@@ -117,7 +118,15 @@ public final class OutboxEngine {
         return tracker;
     }
 
-    /** WorkerId under which this engine runs. */
+    @Override
+    public List<PendingType> pendingTypes() {
+        var localTypes = pollers.stream().map(Poller::eventType).collect(Collectors.toSet());
+        return OutboxDiagnostics.pendingTypes(store.metricsSnapshot(), localTypes);
+    }
+
+    /**
+     * WorkerId under which this engine runs.
+     */
     public WorkerId workerId() {
         return workerInfo.id();
     }
@@ -180,6 +189,13 @@ public final class OutboxEngine {
     public synchronized void start() {
         if (state != State.STOPPED) {
             throw new IllegalStateException("engine already started (state=" + state + ")");
+        }
+        if (!maintenance.isTerminated() || pollers.stream().anyMatch(Poller::isThreadAlive)) {
+            throw new IllegalStateException(
+                    "previous polling or maintenance tasks are still running");
+        }
+        if (storageCleanup != null && storageCleanup.isAlive()) {
+            throw new IllegalStateException("previous worker storage cleanup is still running");
         }
         crashed = false;
         try {
@@ -247,9 +263,31 @@ public final class OutboxEngine {
 
         handlerExecutors.drain(timeout);
 
-        // Any row still PROCESSING under this worker was queued-but-never-started or interrupted by
-        // the drain timeout. Once we deregister, no orphan recovery would ever find those rows —
-        // release them back to PENDING first (without burning an attempt).
+        maintenance.stop(timeout);
+        inFlight.clearQueued();
+
+        // A pool checkout or a JDBC driver can outlive the handler drain budget. Leave the
+        // worker recoverable on timeout. Prevent a late cleanup from touching a restarted worker.
+        storageCleanup =
+                Thread.ofVirtual().name("outbox-storage-shutdown").start(this::releaseWorker);
+        try {
+            if (!storageCleanup.join(timeout)) {
+                storageCleanup.interrupt();
+                log.warn(
+                        "Storage cleanup exceeded {} for worker {}, leaving recovery to peers",
+                        timeout,
+                        workerInfo.id());
+            }
+        } catch (InterruptedException ex) {
+            storageCleanup.interrupt();
+            Thread.currentThread().interrupt();
+        }
+        state = State.STOPPED;
+        crashed = false;
+        log.info("outbox engine stopped: worker={}", workerInfo.id());
+    }
+
+    private void releaseWorker() {
         boolean claimsReleased = false;
         try {
             int released = store.releaseClaimed(workerInfo.id(), clock.now());
@@ -269,6 +307,7 @@ public final class OutboxEngine {
                     ex.toString());
         }
 
+        if (Thread.currentThread().isInterrupted()) return;
         try {
             registry.markGracefulStop(workerInfo.id());
             listener.onWorkerGracefulStop(new WorkerGracefulStopInfo(workerInfo.id()));
@@ -276,12 +315,10 @@ public final class OutboxEngine {
             log.warn("markGracefulStop failed for {}: {}", workerInfo.id(), ex.toString());
         }
 
-        maintenance.stop(timeout);
-        inFlight.clearQueued();
-
         // Invariant: the worker row must outlive its claims. If releaseClaimed failed, keep the
         // graceful_stop-flagged row so a peer's orphan recovery (which treats graceful_stop as
         // immediately dead) reclaims the leftover events and removes the row afterwards.
+        if (Thread.currentThread().isInterrupted()) return;
         if (claimsReleased) {
             try {
                 registry.deregister(workerInfo.id());
@@ -295,10 +332,6 @@ public final class OutboxEngine {
                             + " recovery",
                     workerInfo.id());
         }
-
-        state = State.STOPPED;
-        crashed = false;
-        log.info("outbox engine stopped: worker={}", workerInfo.id());
     }
 
     /**

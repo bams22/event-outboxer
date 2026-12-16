@@ -138,8 +138,13 @@ is what a team deploys.
   `JarLauncher` when running from it, the current class path
   otherwise) and told what to do through a JSON `WorkerSpec` file:
   database coordinates, the scenario, its id, a ready-marker path. The
-  worker boots the same starter context, marks itself ready, and waits
-  for `SIGTERM` (graceful stop through a shutdown hook, claims
+  worker initializes the same starter context, writes a ready marker
+  before the engine starts and waits for a start byte on stdin. The
+  driver releases each group of forks together once every member is
+  ready. This keeps faster workers from draining the backlog while
+  other JVMs are still migrating the database. Each worker acknowledges
+  engine startup with a second marker, then waits for `SIGTERM`
+  (graceful stop through a shutdown hook, claims
   released) or for the driver to disappear (its stdin reaches
   end-of-file). Output goes to `<workDir>/<id>.log`. A kill is
   `Process.destroyForcibly()` = `SIGKILL`, no cooperation needed.
@@ -176,7 +181,9 @@ presets run in backlog mode to guarantee there is work to lose):
   database can be restarted; an external one fails fast.
 
 Every action is recorded as a `ChaosEvent` (kind, moment, progress,
-worker ids) that the report embeds and the checker consumes.
+worker ids) that the report embeds and the checker consumes. The
+driver checks progress at each action against the final ledger so
+that a stale poll cannot hide an already drained queue.
 
 ### 5. Invariants are pass/fail; numbers are information
 
@@ -185,6 +192,7 @@ set:
 
 | Invariant | Rule | Expected |
 |---|---|---|
+| **Fault plan completed** | each requested kill and restart fired at or above its progress trigger while work remained | all planned workers killed and replaced when requested, all planned restarts performed |
 | **No lost event** | every published `seq` has ≥ 1 successful handling | always 0 lost |
 | **No unexplained duplicate** | successful handlings per `seq` > 1 | 0 without chaos; with chaos a duplicate is *attributable* when one of its successful handlings lies within ±10 s of a kill of its own worker or of a database restart, and only unexplained duplicates fail the run |
 | **Lock-key exclusivity** | two handlings with the same lock key never overlap in `[startedAt, finishedAt]` | 0 overlaps when a locker is configured; overlaps *expected* with `lock.type=noop` (that is the hot-key scenario's baseline) |

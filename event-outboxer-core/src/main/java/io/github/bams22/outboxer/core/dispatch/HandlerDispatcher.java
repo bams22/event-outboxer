@@ -12,28 +12,19 @@ package io.github.bams22.outboxer.core.dispatch;
 import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.EventOutcome;
-import io.github.bams22.outboxer.api.handle.FailureContext;
-import io.github.bams22.outboxer.api.handle.FailureDecision;
-import io.github.bams22.outboxer.api.handle.FailureHandler;
 import io.github.bams22.outboxer.api.handle.builtin.FailureHandlers;
 import io.github.bams22.outboxer.api.observer.EventClaimedInfo;
 import io.github.bams22.outboxer.api.observer.EventCoalescedInfo;
-import io.github.bams22.outboxer.api.observer.EventDeletedInfo;
 import io.github.bams22.outboxer.api.observer.EventDisabledInfo;
-import io.github.bams22.outboxer.api.observer.EventProcessedInfo;
 import io.github.bams22.outboxer.api.observer.EventRetryScheduledInfo;
-import io.github.bams22.outboxer.api.observer.EventSkippedInfo;
 import io.github.bams22.outboxer.api.observer.HandlerErrorInfo;
-import io.github.bams22.outboxer.api.observer.LockAcquiredInfo;
-import io.github.bams22.outboxer.api.observer.LockAcquisitionInfo;
-import io.github.bams22.outboxer.api.observer.LockReleaseInfo;
-import io.github.bams22.outboxer.api.observer.LockReleasedInfo;
 import io.github.bams22.outboxer.api.observer.OutboxListener;
 import io.github.bams22.outboxer.api.observer.SerializationErrorInfo;
 import io.github.bams22.outboxer.api.observer.StorageErrorInfo;
 import io.github.bams22.outboxer.api.observer.UnknownEventTypeInfo;
 import io.github.bams22.outboxer.core.config.EventTypeConfig;
 import io.github.bams22.outboxer.core.config.EventTypeConfigProvider;
+import io.github.bams22.outboxer.core.dispatch.DispatchLocks.AcquiredLock;
 import io.github.bams22.outboxer.core.tracing.SafeOutboxTracer;
 import io.github.bams22.outboxer.core.tracing.TracePropagationMarker;
 import io.github.bams22.outboxer.domain.ClaimedEvent;
@@ -41,7 +32,6 @@ import io.github.bams22.outboxer.domain.CoalescedEvent;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.EntityLocker;
-import io.github.bams22.outboxer.spi.EntityLocker.LockHandle;
 import io.github.bams22.outboxer.spi.EventSerializerRegistry;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxTracer;
@@ -53,9 +43,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Processes a single {@link ClaimedEvent}: looks up the handler, deserialises the payload, acquires
@@ -72,9 +61,8 @@ import org.slf4j.LoggerFactory;
  * {@link Clock#system()}, {@link EventTypeConfig#defaults()}, {@link DispatcherConfig#defaults()}
  * and {@link OutboxTracer#NOOP}. {@code OutboxEngineBuilder} passes every collaborator explicitly.
  */
+@Slf4j
 public final class HandlerDispatcher {
-
-    private static final Logger log = LoggerFactory.getLogger(HandlerDispatcher.class);
 
     /**
      * Backoff before an event whose finalize call failed becomes claimable again. Deliberately not
@@ -84,10 +72,10 @@ public final class HandlerDispatcher {
     private static final Duration FINALIZE_FAILURE_RETRY_DELAY = Duration.ofSeconds(5);
 
     private final EventStore store;
-    private final EntityLocker locker;
+    private final DispatchLocks locks;
     private final EventSerializerRegistry serializers;
     private final EventHandlerResolver handlers;
-    private final FailureHandlerResolver failureHandlers;
+    private final AttemptFinalizer finalizer;
     private final InFlightRegistry inFlight;
     private final OutboxListener listener;
     private final Clock clock;
@@ -134,11 +122,10 @@ public final class HandlerDispatcher {
             @Nullable DispatcherConfig dispatcherConfig,
             @Nullable OutboxTracer tracer) {
         this.store = Objects.requireNonNull(store, "store must not be null");
-        this.locker = locker != null ? locker : EntityLocker.NOOP;
         this.serializers =
                 Objects.requireNonNull(serializerRegistry, "serializerRegistry must not be null");
         this.handlers = Objects.requireNonNull(handlerResolver, "handlerResolver must not be null");
-        this.failureHandlers =
+        var failureHandlers =
                 failureHandlerResolver != null
                         ? failureHandlerResolver
                         : new FailureHandlerResolver(Map.of(), FailureHandlers.defaults());
@@ -152,6 +139,23 @@ public final class HandlerDispatcher {
                         : new EventTypeConfigProvider(EventTypeConfig.defaults(), Map.of());
         this.dispatcherConfig =
                 dispatcherConfig != null ? dispatcherConfig : DispatcherConfig.defaults();
+        this.locks =
+                new DispatchLocks(
+                        locker != null ? locker : EntityLocker.NOOP,
+                        store,
+                        workerId,
+                        this.clock,
+                        this.listener,
+                        this.dispatcherConfig);
+        var writes =
+                dispatcherConfig != null
+                                && dispatcherConfig.finalizeBatching()
+                                && !(store instanceof GroupCommitEventStore)
+                        ? new GroupCommitFinalizer(
+                                store, workerId, dispatcherConfig.finalizeBatchMaxSize())
+                        : store;
+        this.finalizer =
+                new AttemptFinalizer(writes, workerId, this.clock, this.listener, failureHandlers);
         this.tracer = SafeOutboxTracer.wrap(tracer != null ? tracer : OutboxTracer.NOOP);
     }
 
@@ -248,7 +252,7 @@ public final class HandlerDispatcher {
             // on a retry picked up by an updated instance. A truly poisoned payload still ends up
             // DISABLED once the chain's attempt budget is exhausted.
             try {
-                applyFailureDecision(claimed, handler, null, null, ex);
+                finalizer.applyFailureDecision(claimed, handler, null, null, ex);
             } catch (RuntimeException finalizeEx) {
                 log.error(
                         "finalize after deserialization failure failed for eventId={} type={}; "
@@ -275,7 +279,7 @@ public final class HandlerDispatcher {
                             ex,
                             Duration.ZERO));
             try {
-                applyFailureDecision(claimed, handler, payload, null, ex);
+                finalizer.applyFailureDecision(claimed, handler, payload, null, ex);
             } catch (RuntimeException finalizeEx) {
                 releaseAfterFinalizeFailure(claimed, finalizeEx);
             }
@@ -284,7 +288,7 @@ public final class HandlerDispatcher {
         AcquiredLock lock = null;
         try {
             if (lockKey != null) {
-                lock = tryAcquireLock(claimed, lockKey, cfg, handle);
+                lock = locks.tryAcquireLock(claimed, lockKey, cfg, handle);
                 if (lock == null) {
                     // busy or acquisition error — already rescheduled inside tryAcquireLock
                     return;
@@ -298,7 +302,7 @@ public final class HandlerDispatcher {
             // entity lock to expire on its TTL and stall redelivery of that key.
             handle.consumeInterrupt();
             try {
-                routeOutcome(claimed, handler, payload, outcome);
+                finalizer.routeOutcome(claimed, handler, payload, outcome);
             } catch (RuntimeException ex) {
                 // A finalize call (markProcessed / markForRetry / markDisabled) failed — most
                 // likely a
@@ -320,7 +324,7 @@ public final class HandlerDispatcher {
         } finally {
             // Same reason, for an interrupt that landed while the finalize above was running.
             handle.consumeInterrupt();
-            closeLock(claimed, lockKey, lock);
+            locks.closeLock(claimed, lockKey, lock);
         }
     }
 
@@ -418,7 +422,7 @@ public final class HandlerDispatcher {
                 }
             }
             case DISABLE ->
-                    finaliseDisable(
+                    finalizer.finaliseDisable(
                             claimed,
                             EventDisabledInfo.Trigger.UNKNOWN_HANDLER,
                             "no handler for eventType " + claimed.eventType(),
@@ -456,139 +460,6 @@ public final class HandlerDispatcher {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private @Nullable String extractLockKeyTyped(EventHandler handler, Object payload) {
         return handler.extractLockKey(payload);
-    }
-
-    /**
-     * Acquire the entity lock for {@code lockKey}, waiting up to the type's {@code lockWait} on a
-     * busy key (ADR-0035). Returns the handle, or {@code null} once the event has been put back on
-     * the existing busy/error path: released with {@code lockBusyRetryDelay}, no attempt consumed.
-     *
-     * <p>With {@code lockWait} zero the call is the plain non-blocking {@code tryLock} of ADR-0012;
-     * otherwise the bounded overload keeps the claimed, deserialized event on this thread while it
-     * retries. The wait ends early on an interrupt, which is what makes the release below delicate:
-     * a watchdog interrupt is consumed first (its force-reclaim already invalidated our claimed
-     * version, so the release is a harmless no-op), and an interrupt this dispatch did not cause —
-     * the executor's {@code shutdownNow()} at the drain deadline — skips the release altogether: an
-     * interrupted JDBC call could kill a pooled connection, and the engine's shutdown release of
-     * every claim this worker still holds returns the row to {@code PENDING} anyway.
-     */
-    /** An acquired entity lock with what it cost and when it started, for the release callback. */
-    private record AcquiredLock(LockHandle handle, Duration waited, Instant acquiredAt) {}
-
-    private @Nullable AcquiredLock tryAcquireLock(
-            ClaimedEvent claimed, String lockKey, EventTypeConfig cfg, DispatchHandle handle) {
-        Instant waitStart = clock.now();
-        Optional<LockHandle> held;
-        try {
-            held =
-                    cfg.lockWait().isZero()
-                            ? locker.tryLock(lockKey, cfg.lockTtl())
-                            : locker.tryLock(lockKey, cfg.lockTtl(), cfg.lockWait());
-        } catch (RuntimeException ex) {
-            Duration waited = Duration.between(waitStart, clock.now());
-            listener.onLockAcquisitionFailed(
-                    new LockAcquisitionInfo(
-                            claimed.id(),
-                            claimed.eventType(),
-                            lockKey,
-                            LockAcquisitionInfo.Outcome.ERROR,
-                            waited,
-                            ex));
-            if (interruptedBeyondThisDispatch(claimed, lockKey, handle)) {
-                return null;
-            }
-            Instant when = clock.now().plus(dispatcherConfig.lockBusyRetryDelay());
-            // release, not markForRetry: the handler never ran, so lock contention or a flaky lock
-            // backend must not consume the retry budget (MaxRetriesFailureHandler counts attempts).
-            store.release(
-                    claimed.id(),
-                    workerId,
-                    claimed.claimedVersion(),
-                    "lock acquisition error: " + rootMessage(ex),
-                    when);
-            return null;
-        }
-        Duration waited = Duration.between(waitStart, clock.now());
-        if (held.isEmpty()) {
-            listener.onLockAcquisitionFailed(
-                    new LockAcquisitionInfo(
-                            claimed.id(),
-                            claimed.eventType(),
-                            lockKey,
-                            LockAcquisitionInfo.Outcome.BUSY,
-                            waited,
-                            null));
-            if (interruptedBeyondThisDispatch(claimed, lockKey, handle)) {
-                return null;
-            }
-            Instant when = clock.now().plus(dispatcherConfig.lockBusyRetryDelay());
-            boolean ok =
-                    store.release(
-                            claimed.id(),
-                            workerId,
-                            claimed.claimedVersion(),
-                            "lock busy: " + lockKey,
-                            when);
-            if (ok) {
-                listener.onEventRetryScheduled(
-                        new EventRetryScheduledInfo(
-                                claimed.id(),
-                                claimed.eventType(),
-                                claimed.attempts() + 1,
-                                when,
-                                EventRetryScheduledInfo.Trigger.LOCK_BUSY,
-                                "lock busy",
-                                null));
-            }
-            return null;
-        }
-        listener.onLockAcquired(
-                new LockAcquiredInfo(claimed.id(), claimed.eventType(), lockKey, waited));
-        return new AcquiredLock(held.get(), waited, clock.now());
-    }
-
-    /**
-     * Clear a watchdog interrupt that landed during lock acquisition and report whether the thread
-     * is still interrupted afterwards — an interrupt from outside this dispatch (executor {@code
-     * shutdownNow()}), on which no storage call may run. See {@link
-     * DispatchHandle#consumeInterrupt}.
-     */
-    private boolean interruptedBeyondThisDispatch(
-            ClaimedEvent claimed, String lockKey, DispatchHandle handle) {
-        handle.consumeInterrupt();
-        if (!Thread.currentThread().isInterrupted()) {
-            return false;
-        }
-        log.debug(
-                "lock acquisition for eventId={} type={} key={} interrupted by executor shutdown;"
-                        + " leaving the claim to the shutdown release",
-                claimed.id(),
-                claimed.eventType(),
-                lockKey);
-        return true;
-    }
-
-    private void closeLock(
-            ClaimedEvent claimed, @Nullable String lockKey, @Nullable AcquiredLock lock) {
-        if (lock == null) {
-            return;
-        }
-        String key = lockKey != null ? lockKey : "";
-        try {
-            lock.handle().close();
-        } catch (RuntimeException ex) {
-            listener.onLockReleaseFailed(
-                    new LockReleaseInfo(claimed.id(), claimed.eventType(), key, ex));
-            return;
-        }
-        // Hold time = handler + finalize: the lock is released after routeOutcome. That is the
-        // number lock-wait and lock-ttl are sized against.
-        listener.onLockReleased(
-                new LockReleasedInfo(
-                        claimed.id(),
-                        claimed.eventType(),
-                        key,
-                        Duration.between(lock.acquiredAt(), clock.now())));
     }
 
     private EventOutcome invokeHandler(
@@ -665,171 +536,6 @@ public final class HandlerDispatcher {
     private EventOutcome invokeHandlerTyped(
             EventHandler handler, EventContext ctx, Object payload) {
         return handler.handle(ctx, payload);
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // helpers: outcome routing
-    // ---------------------------------------------------------------------------------------------
-
-    private void routeOutcome(
-            ClaimedEvent claimed, EventHandler<?> handler, Object payload, EventOutcome outcome) {
-        switch (outcome) {
-            case EventOutcome.Success _ -> finaliseSuccess(claimed);
-            case EventOutcome.Skip skip -> finaliseSkip(claimed, skip);
-            case EventOutcome.Retry retry -> handleRetryOutcome(claimed, handler, payload, retry);
-            case EventOutcome.Fail fail -> handleFailOutcome(claimed, handler, payload, fail);
-        }
-    }
-
-    private void finaliseSuccess(ClaimedEvent claimed) {
-        boolean ok = store.markProcessed(claimed.id(), workerId, claimed.claimedVersion());
-        if (ok) {
-            Duration duration = Duration.between(claimed.claimedAt(), clock.now());
-            listener.onEventProcessed(
-                    new EventProcessedInfo(
-                            claimed.id(), claimed.eventType(), claimed.attempts() + 1, duration));
-        } else {
-            log.debug(
-                    "markProcessed lost race for eventId={} (version bumped by watchdog / orphan"
-                            + " recovery)",
-                    claimed.id());
-        }
-    }
-
-    private void finaliseSkip(ClaimedEvent claimed, EventOutcome.Skip skip) {
-        boolean ok = store.markProcessed(claimed.id(), workerId, claimed.claimedVersion());
-        if (ok) {
-            listener.onEventSkipped(
-                    new EventSkippedInfo(claimed.id(), claimed.eventType(), skip.reason()));
-        }
-    }
-
-    private void finaliseDisable(
-            ClaimedEvent claimed,
-            EventDisabledInfo.Trigger trigger,
-            String reason,
-            @Nullable Throwable cause) {
-        boolean ok = store.markDisabled(claimed.id(), workerId, claimed.claimedVersion(), reason);
-        if (ok) {
-            listener.onEventDisabled(
-                    new EventDisabledInfo(
-                            claimed.id(),
-                            claimed.eventType(),
-                            claimed.attempts() + 1,
-                            trigger,
-                            reason,
-                            cause));
-        }
-    }
-
-    private void handleRetryOutcome(
-            ClaimedEvent claimed,
-            EventHandler<?> handler,
-            Object payload,
-            EventOutcome.Retry retry) {
-        // A delayOverride does not bypass the chain: the chain still decides *whether* the event
-        // is retried (attempt cap, no-retry policy); enforceOutcomeContract applies the override
-        // to *when*.
-        applyFailureDecision(claimed, handler, payload, retry, retry.cause());
-    }
-
-    private void handleFailOutcome(
-            ClaimedEvent claimed, EventHandler<?> handler, Object payload, EventOutcome.Fail fail) {
-        applyFailureDecision(claimed, handler, payload, fail, fail.cause());
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private void applyFailureDecision(
-            ClaimedEvent claimed,
-            EventHandler<?> handler,
-            @Nullable Object payload,
-            @Nullable EventOutcome outcome,
-            @Nullable Throwable cause) {
-        FailureHandler fh = failureHandlers.resolve(handler);
-        Instant now = clock.now();
-        FailureContext ctx =
-                new FailureContext(claimed, payload, outcome, cause, claimed.attempts() + 1, now);
-        FailureDecision decision;
-        EventDisabledInfo.Trigger disableTrigger = EventDisabledInfo.Trigger.FAILURE_DECISION;
-        try {
-            decision = fh.onFailure(ctx);
-        } catch (RuntimeException ex) {
-            log.warn("failure handler threw; defaulting to Disable", ex);
-            decision = new FailureDecision.Disable("failure handler threw: " + ex);
-            disableTrigger = EventDisabledInfo.Trigger.FAILURE_HANDLER_ERROR;
-        }
-        decision = enforceOutcomeContract(claimed, outcome, decision, now);
-        switch (decision) {
-            case FailureDecision.RetryAt ra -> applyRetry(claimed, ra.when(), ra.reason(), cause);
-            case FailureDecision.Disable d ->
-                    finaliseDisable(claimed, disableTrigger, d.reason(), cause);
-            case FailureDecision.Delete del -> applyDelete(claimed, del.reason());
-        }
-    }
-
-    /**
-     * Applies the two guarantees {@link EventOutcome} makes to the handler author, independently of
-     * how the resolved {@link FailureHandler} chain is composed (ADR-0007, amendment 2026-10-26):
-     *
-     * <ul>
-     *   <li>{@link EventOutcome.Fail} is never retried. A {@code RetryAt} answered for a {@code
-     *       Fail} becomes {@code Disable}. {@code MaxRetriesFailureHandler} already finalizes a
-     *       {@code Fail} itself and may choose {@code Delete}; this is the backstop for chains
-     *       built without it.
-     *   <li>{@link EventOutcome.Retry#delayOverride()} sets <em>when</em> the next attempt runs,
-     *       not <em>whether</em> it runs: a {@code RetryAt} is re-timed to {@code now +
-     *       delayOverride}, while {@code Disable} and {@code Delete} (attempt cap, no-retry
-     *       policy) stand.
-     * </ul>
-     */
-    private static FailureDecision enforceOutcomeContract(
-            ClaimedEvent claimed,
-            @Nullable EventOutcome outcome,
-            FailureDecision decision,
-            Instant now) {
-        if (!(decision instanceof FailureDecision.RetryAt retryAt)) {
-            return decision;
-        }
-        if (outcome instanceof EventOutcome.Fail fail) {
-            log.debug(
-                    "failure handler answered RetryAt for an explicit Fail on eventId={};"
-                            + " disabling instead",
-                    claimed.id());
-            return new FailureDecision.Disable(fail.reason() + " — explicit Fail");
-        }
-        if (outcome instanceof EventOutcome.Retry retry) {
-            Duration override = retry.delayOverride();
-            if (override != null) {
-                return new FailureDecision.RetryAt(now.plus(override), retryAt.reason());
-            }
-        }
-        return decision;
-    }
-
-    private void applyRetry(
-            ClaimedEvent claimed, Instant when, String reason, @Nullable Throwable cause) {
-        boolean ok =
-                store.markForRetry(claimed.id(), workerId, claimed.claimedVersion(), reason, when);
-        if (ok) {
-            listener.onEventRetryScheduled(
-                    new EventRetryScheduledInfo(
-                            claimed.id(),
-                            claimed.eventType(),
-                            claimed.attempts() + 1,
-                            when,
-                            EventRetryScheduledInfo.Trigger.FAILURE_DECISION,
-                            reason,
-                            cause));
-        }
-    }
-
-    private void applyDelete(ClaimedEvent claimed, String reason) {
-        boolean ok = store.markProcessed(claimed.id(), workerId, claimed.claimedVersion());
-        if (ok) {
-            listener.onEventDeleted(
-                    new EventDeletedInfo(
-                            claimed.id(), claimed.eventType(), claimed.attempts() + 1, reason));
-        }
     }
 
     private static String rootMessage(Throwable ex) {

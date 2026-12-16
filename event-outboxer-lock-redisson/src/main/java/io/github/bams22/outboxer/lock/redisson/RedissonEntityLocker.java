@@ -20,11 +20,10 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * {@link EntityLocker} over a Redisson {@link RLock} (ADR-0036). For applications that already run
@@ -78,9 +77,8 @@ import org.slf4j.LoggerFactory;
  * ({@link #DEFAULT_KEY_PREFIX}), {@code fair} ({@code false}), {@code nativeWait} ({@code true}).
  * The locker does not own the client.
  */
+@Slf4j
 public final class RedissonEntityLocker implements EntityLocker {
-
-    private static final Logger log = LoggerFactory.getLogger(RedissonEntityLocker.class);
 
     /** Default key prefix; distinct from the Lettuce locker's on purpose (different value type). */
     public static final String DEFAULT_KEY_PREFIX = "outbox:rlock:";

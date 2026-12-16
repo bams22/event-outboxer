@@ -12,6 +12,7 @@ package io.github.bams22.outboxer.spring;
 import java.util.Collection;
 import java.util.List;
 import javax.sql.DataSource;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
@@ -27,10 +28,8 @@ import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
  * unmarked {@code DataSource} beans a qualified one still resolves cleanly instead of tripping
  * Spring's stock {@code NoUniqueBeanDefinitionException} on a fallback parameter.
  */
+@Slf4j
 public final class OutboxDataSourceResolver {
-
-    private static final org.slf4j.Logger log =
-            org.slf4j.LoggerFactory.getLogger(OutboxDataSourceResolver.class);
 
     private OutboxDataSourceResolver() {}
 

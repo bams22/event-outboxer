@@ -12,12 +12,19 @@
 -- Spring Boot starter sets the placeholder from
 -- event-outboxer.storage.schema (default: event_outboxer).
 
-CREATE SCHEMA IF NOT EXISTS ${eventOutboxerSchema};
+-- A role that owns a pre-provisioned schema need not have CREATE on the database.
+DO $outbox$
+BEGIN
+    IF pg_catalog.to_regnamespace('${eventOutboxerSchema}') IS NULL THEN
+        CREATE SCHEMA IF NOT EXISTS ${eventOutboxerSchema};
+    END IF;
+END
+$outbox$;
 
 -- One row per held (or recently expired) business-key lock. All expiry
 -- arithmetic runs on the database clock (now()); rows of crashed holders
 -- are overwritten in place by the next acquirer once expires_at passes.
-CREATE TABLE ${eventOutboxerSchema}.entity_locks (
+CREATE TABLE IF NOT EXISTS ${eventOutboxerSchema}.entity_locks (
     lock_key     VARCHAR(512) PRIMARY KEY,
     owner_token  VARCHAR(64)  NOT NULL,
     owner_worker VARCHAR(64),

@@ -35,7 +35,7 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link #purgeDisabled} filters by {@code created_at} — the schema does not record the
  *       moment of disabling, so retention age is approximated by event age.
  *   <li>{@link #replayFromArchive} moves an archived row back into the hot table as a fresh {@code
- *       PENDING} event (attempts 0, version 0, {@code created_at = now}, {@code run_at = now},
+ *       PENDING} event (attempts 0, version advanced when known, {@code created_at = now}, {@code run_at = now},
  *       {@code last_fail_reason = "replayed from archive"}) so it executes again (ADR-0033). The
  *       replay is a new lifecycle, so it starts a new retention clock: with the original publish
  *       time an event archived long ago would be purged by the next {@link #purgeDisabled} sweep

@@ -175,3 +175,17 @@ of a bespoke user-written job.
   `OutboxAdmin` keeps `EventStore` from becoming a god-interface.
 - [ADR-0016](0016-maven-module-structure.md) — module layout (15 when
   this ADR was written; 21 published modules today).
+
+## Amendment — 0.11
+
+Admin clients can request `pending-types` on either existing read
+surface. The report uses a single metrics snapshot and the engine's
+local poller list. A type without a local poller may still have a
+handler on a peer. This is a diagnostic hint and does not change
+health status or delivery. Unknown local coverage is explicit when
+admin runs independently of the engine.
+
+Bulk re-enable and cleanup select eligible rows under locks and skip
+locked rows. A short batch can therefore leave work for a later pass.
+Replay locks the archived source before restoring it to avoid reusing
+a stale snapshot after another operator replays the same id.

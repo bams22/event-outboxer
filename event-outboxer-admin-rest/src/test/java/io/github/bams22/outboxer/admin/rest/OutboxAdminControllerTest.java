@@ -66,6 +66,21 @@ class OutboxAdminControllerTest {
     }
 
     @Test
+    void pendingTypesExposeBacklogWithoutPayloadOrGuessedPollers() throws Exception {
+        store.save(pendingEvent("RETIRED", "secret"));
+        store.save(pendingEvent("RETIRED", "another"));
+        disableOne("DISABLED_ONLY", "ignored");
+        mvc.perform(get("/outbox-admin/pending-types"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.types", hasSize(1)))
+                .andExpect(jsonPath("$.types[0].eventType").value("RETIRED"))
+                .andExpect(jsonPath("$.types[0].pending").value(2))
+                .andExpect(jsonPath("$.types[0].oldestPendingRunAt").isString())
+                .andExpect(jsonPath("$.types[0].hasLocalPoller").value(nullValue()))
+                .andExpect(jsonPath("$.types[0].payload").doesNotExist());
+    }
+
+    @Test
     @DisplayName("GET /events lists the DISABLED backlog with a cursor on full pages")
     void listsDisabled() throws Exception {
         for (int i = 0; i < 3; i++) {

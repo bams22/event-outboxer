@@ -9,6 +9,7 @@
  */
 package io.github.bams22.outboxer.benchmark.verify;
 
+import io.github.bams22.outboxer.benchmark.ledger.Handling;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -41,6 +42,20 @@ public record ChaosEvent(
     }
 
     /**
+     * Reconstructs progress at the action's timestamp. The last poll can be stale if the driver
+     * was descheduled while the workers finished the backlog.
+     */
+    public ChaosEvent withLedgerProgress(List<Handling> handlings) {
+        long completed =
+                handlings.stream()
+                        .filter(h -> h.succeeded() && !h.finishedAt().isAfter(at))
+                        .mapToLong(Handling::seq)
+                        .distinct()
+                        .count();
+        return new ChaosEvent(kind, at, completed, workerIds, details);
+    }
+
+    /**
      * Whether a successful handling by {@code workerId} that finished at {@code finishedAt} could
      * have lost its finalize to this event.
      */
@@ -58,7 +73,9 @@ public record ChaosEvent(
         };
     }
 
-    /** The kinds of action the harness can take. */
+    /**
+     * The kinds of action the harness can take.
+     */
     public enum Kind {
         WORKER_KILLED,
         WORKER_SPAWNED,

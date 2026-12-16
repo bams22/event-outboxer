@@ -13,8 +13,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
+import io.github.bams22.outboxer.spi.OutboxDiagnostics;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryOutboxAdmin;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -36,9 +38,29 @@ class OutboxAdminRestAutoConfigurationTest {
                     .withUserConfiguration(AdminBeans.class);
 
     @Test
+    void includesLocalPollerInformationWhenDiagnosticsAreAvailable() {
+        var types = List.of(new OutboxDiagnostics.PendingType("T", 3, null, null, true));
+        runner.withBean(OutboxDiagnostics.class, () -> () -> types)
+                .withPropertyValues(
+                        "event-outboxer.admin.rest.enabled=true",
+                        "event-outboxer.admin.rest.enforce-authority=false")
+                .run(
+                        ctx ->
+                                assertThat(ctx.getBean(OutboxAdminController.class).pendingTypes())
+                                        .containsEntry("types", types));
+    }
+
+    @Test
     @DisplayName("disabled by default: no controller bean")
     void disabledByDefault() {
         runner.run(ctx -> assertThat(ctx).doesNotHaveBean(OutboxAdminController.class));
+    }
+
+    @Test
+    void masterSwitchDisablesRestEvenWhenExplicitlyEnabled() {
+        runner.withPropertyValues(
+                        "event-outboxer.enabled=false", "event-outboxer.admin.rest.enabled=true")
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(OutboxAdminController.class));
     }
 
     @Test

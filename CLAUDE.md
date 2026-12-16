@@ -165,6 +165,8 @@ in a new or amended ADR.
 - **Lombok allowed**: `@Builder`, `@AllArgsConstructor`,
   `@NoArgsConstructor`, `@RequiredArgsConstructor` — prefer these over
   hand-written constructors/builders.
+- **Logging.** Use Lombok's `@Slf4j` in library and benchmark modules.
+  Use `@Slf4j(topic = "...")` for a custom logger name.
 - **Builders instead of wide constructors.** Wiring classes (publisher,
   dispatcher, pollers, maintenance tasks) put `@Builder` on a *private*
   validating constructor: required collaborators `requireNonNull(x, "x

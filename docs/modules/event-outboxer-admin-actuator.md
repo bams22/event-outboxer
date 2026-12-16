@@ -35,6 +35,7 @@ read / write / delete operations:
 
 | HTTP | Operation |
 |---|---|
+| `GET /actuator/outboxadmin/pending-types` | [Pending types](../OBSERVABILITY.md#pending-event-types) with counts, earliest run time, delay and local poller coverage |
 | `GET /actuator/outboxadmin?status=DISABLED&eventType=X&limit=50&cursor=…` | list events, keyset-paginated newest-first; all params optional (defaults `status=DISABLED`, `limit=50`); response = `events` + `nextCursor` |
 | `GET /actuator/outboxadmin/{id}` | one event — active store first, then the archive; 404 when absent |
 | `POST /actuator/outboxadmin/{id}` (empty body) | re-enable one `DISABLED` event → `PENDING` with a **fresh attempts budget**; response `{"reenabled": true/false}`. With body `{"action": "replay"}`: replay one archived event (ADR-0033); response `{"outcome": "REPLAYED"/"ID_IN_USE"/"NOT_FOUND"}` — `ID_IN_USE` means the hot table already holds that id (the app re-published the UUID), so the archive row is kept; a dedup key never blocks a replay (ADR-0037), the next claim collapses the replayed row with a live twin |

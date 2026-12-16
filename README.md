@@ -31,7 +31,9 @@ Transactional Outbox pattern.
   out for a bounded `lock-wait` (100 ms by default) before the event
   goes back to the backlog.
 - **At-least-once**: handlers must be idempotent. Exponential backoff with
-  jitter, attempt limits, DISABLED status for poison events.
+  jitter, attempt limits, DISABLED status for poison events. The
+  [PostgreSQL example](examples/spring-boot-postgres/README.md#how-duplicate-delivery-works)
+  shows how to commit a deduplication marker and the business write together.
 - **Composable failure handling**: `FailureHandler<T>` chain (log →
   max-retries → backoff) — configured per event type in YAML
   (`event-outboxer.event-types.*.failure.*`) or as `@OutboxFailureHandler`
@@ -45,9 +47,12 @@ Transactional Outbox pattern.
   both auto-detected by the starter.
 - **Track an event by its id**: the id returned by `publish()` is the
   handle — `OutboxEventTracker` offers a status lookup and a bounded,
-  database-polled await, on any instance. No result values: the outbox
-  is not request-reply
+  database-polled await, on any instance. `Completed` means the active row
+  disappeared. A coalesced event can disappear before its representative
+  runs. Check business state to confirm success
   ([ADR-0038](docs/adr/0038-event-tracking-by-id-and-bounded-await.md)).
+- **[Inspect pending types](docs/OBSERVABILITY.md#pending-event-types)** to
+  spot overdue work and see which types this instance polls.
 - **Deep Spring Boot integration**: MDC / tracing / security-context
   propagation via `ContextPropagatingTaskDecorator`, graceful shutdown
   through `SmartLifecycle`.
@@ -134,6 +139,20 @@ added to `spring.flyway.locations`. Point it at a dedicated DDL role
 with `event-outboxer.flyway.url` / `user` / `password` if the
 application role must not own DDL.
 
+**Transaction boundary.** Use the same transaction manager and
+`DataSource` for the business write and the outbox. With multiple
+managers, name the right one on `@Transactional` and test that both rows
+disappear on rollback. The `FAIL` guard only checks for an active Spring
+transaction. A separate auto-commit connection can still persist the
+event after the business write rolls back. See [ADR-0002](docs/adr/0002-participate-in-client-transaction.md).
+
+**Upgrading from 0.10.0.** Existing Flyway installations need the
+[one-time checksum update](docs/STORAGE.md#upgrading-flyway-history-from-0100)
+before starting 0.11, even with archiving disabled. Liquibase accepts
+the original checksums. If using the archive, pause replay, apply V010
+and drain attempts from both versions before resuming replay. See the
+[archive upgrade procedure](docs/STORAGE.md#upgrading-an-archive-to-011).
+
 ```java
 @Service
 @RequiredArgsConstructor
@@ -209,7 +228,9 @@ deserializer). Everything else is free to move:
   ([ADR-0011](docs/adr/0011-jackson-json-only-in-mvp.md)) adding and
   removing fields is tolerated; a renamed field reads as `null`/default
   in old events, and a changed field type fails to parse, so such an
-  event travels the failure chain into `DISABLED`.
+  event travels the failure chain into `DISABLED`. Use the testkit to
+  [check saved payloads](docs/TESTING.md#verify-payloads-from-previous-releases)
+  against the current handler before deploying a change.
 
 ## Versions
 

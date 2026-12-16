@@ -23,7 +23,6 @@ import io.github.bams22.outboxer.core.config.RetentionConfig;
 import io.github.bams22.outboxer.core.dispatch.DispatcherConfig;
 import io.github.bams22.outboxer.core.dispatch.EventHandlerResolver;
 import io.github.bams22.outboxer.core.dispatch.FailureHandlerResolver;
-import io.github.bams22.outboxer.core.dispatch.GroupCommitEventStore;
 import io.github.bams22.outboxer.core.dispatch.HandlerDispatcher;
 import io.github.bams22.outboxer.core.dispatch.InFlightRegistry;
 import io.github.bams22.outboxer.core.listener.LoggingOutboxListener;
@@ -66,7 +65,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,9 +80,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Plain-Java builder for {@link OutboxEngine} — the only way to assemble one; the Spring Boot
@@ -101,9 +98,8 @@ import org.slf4j.LoggerFactory;
  * rejected with {@link NoEventHandlersException} — persisting events nobody processes is almost
  * always a wiring mistake.
  */
+@Slf4j
 public final class OutboxEngineBuilder {
-
-    private static final Logger log = LoggerFactory.getLogger(OutboxEngineBuilder.class);
 
     private @Nullable EventStore store;
     private @Nullable WorkerRegistry registry;
@@ -113,6 +109,8 @@ public final class OutboxEngineBuilder {
     private EntityLocker locker = EntityLocker.NOOP;
     private Clock clock = Clock.system();
     private @Nullable TransactionContext txContext;
+    private @Nullable OutboxEventPublisher publisher;
+    private @Nullable OutboxEventTracker tracker;
     private NoTransactionPolicy noTxPolicy = NoTransactionPolicy.IGNORE;
     private final List<EventHandler<?>> handlers = new ArrayList<>();
     private boolean publishOnly = false;
@@ -123,6 +121,7 @@ public final class OutboxEngineBuilder {
     private MaintenanceConfig maintenanceConfig = MaintenanceConfig.defaults();
     private DispatcherConfig dispatcherConfig = DispatcherConfig.defaults();
     private final List<OutboxListener> listeners = new ArrayList<>();
+    private @Nullable OutboxListenerRegistry listenerRegistry;
     private boolean includeLoggingListener = true;
     private OutboxTracer tracer = OutboxTracer.NOOP;
     private @Nullable TracePolicy tracePolicy;
@@ -222,7 +221,7 @@ public final class OutboxEngineBuilder {
     }
 
     /**
-     * How the publisher and the tracker detect a transaction on the calling thread. When unset,
+     * How the default publisher and tracker detect a transaction on the calling thread. When unset,
      * each gets the default that does not break its plain-Java use (ADR-0038): the publisher
      * {@link TransactionContext#alwaysActive()}, the tracker {@link
      * TransactionContext#neverActive()} — its in-transaction guard is then off.
@@ -311,6 +310,15 @@ public final class OutboxEngineBuilder {
 
     public OutboxEngineBuilder listener(OutboxListener listener) {
         listeners.add(Objects.requireNonNull(listener));
+        return this;
+    }
+
+    /**
+     * Use a shared listener registry. When supplied, its own registrations replace the listeners
+     * and default logging listener configured on this builder.
+     */
+    public OutboxEngineBuilder listenerRegistry(OutboxListenerRegistry registry) {
+        this.listenerRegistry = Objects.requireNonNull(registry);
         return this;
     }
 
@@ -411,10 +419,27 @@ public final class OutboxEngineBuilder {
     }
 
     /**
+     * Expose an already configured publisher through {@link OutboxEngine#publisher()}.
+     * Configure its store, listener and poller wake hub when constructing it.
+     */
+    public OutboxEngineBuilder publisher(OutboxEventPublisher publisher) {
+        this.publisher = Objects.requireNonNull(publisher);
+        return this;
+    }
+
+    /**
+     * Expose an already configured tracker through {@link OutboxEngine#tracker()}.
+     * Configure its store, archive access and polling interval when constructing it.
+     */
+    public OutboxEngineBuilder tracker(OutboxEventTracker tracker) {
+        this.tracker = Objects.requireNonNull(tracker);
+        return this;
+    }
+
+    /**
      * Admin port used by the optional retention task and, when {@link #archiveEnabled(boolean)} is
-     * set, by {@link OutboxEngine#tracker()} for archive lookups (ADR-0038). The engine itself never
-     * calls admin operations; retention consumes the port only when {@link
-     * #retention(RetentionConfig)} enables at least one threshold.
+     * set, by the default tracker for archive lookups (ADR-0038). Retention consumes the port only
+     * when {@link #retention(RetentionConfig)} enables at least one threshold.
      */
     public OutboxEngineBuilder admin(OutboxAdmin admin) {
         this.admin = Objects.requireNonNull(admin);
@@ -423,9 +448,9 @@ public final class OutboxEngineBuilder {
 
     /**
      * Whether the store archives finalised events (ADR-0008) — mirror the storage adapter's own
-     * archive setting. When {@code true}, {@link OutboxEngine#tracker()} consults the archive
-     * through the {@link #admin(OutboxAdmin) admin} port; when {@code false} (default) it never
-     * does, so a schema without the archive table stays usable (ADR-0038).
+     * archive setting. The default tracker consults the archive through the {@link
+     * #admin(OutboxAdmin) admin} port when enabled. The default is {@code false} so that schemas
+     * without the archive table remain usable (ADR-0038).
      */
     public OutboxEngineBuilder archiveEnabled(boolean archiveEnabled) {
         this.archiveEnabled = archiveEnabled;
@@ -459,24 +484,10 @@ public final class OutboxEngineBuilder {
         List<EventSerializer> allSerializers = new ArrayList<>();
         allSerializers.add(eventSerializer);
         allSerializers.addAll(additionalSerializers);
-        // Per-type write serializers are auto-registered for reads; a format already present
-        // (typically the same instance also passed to additionalSerializers) is not re-added, so
-        // the registry's duplicate-format check keeps guarding genuinely conflicting registrations.
-        Set<String> registeredFormats = new HashSet<>();
-        for (EventSerializer s : allSerializers) {
-            registeredFormats.add(s.format());
-        }
-        for (EventSerializer s : writeSerializerOverrides.values()) {
-            if (registeredFormats.add(s.format())) {
-                allSerializers.add(s);
-            }
-        }
+        allSerializers.addAll(writeSerializerOverrides.values());
         EventSerializerRegistry serializerRegistry = EventSerializerRegistry.of(allSerializers);
 
-        OutboxListenerRegistry listener = new OutboxListenerRegistry(listeners);
-        if (includeLoggingListener) {
-            listener.add(new LoggingOutboxListener());
-        }
+        OutboxListenerRegistry listener = resolveListenerRegistry();
 
         FailureHandler<?> defaults =
                 defaultFailureHandler != null ? defaultFailureHandler : FailureHandlers.defaults();
@@ -497,20 +508,12 @@ public final class OutboxEngineBuilder {
                         .metadata(Map.copyOf(workerMetadata))
                         .build();
 
-        // Group-commit batching applies only to the dispatcher's finalize path: pollers, publisher
-        // and maintenance keep the raw store (their operations are either already batched or rare).
-        EventStore dispatcherStore =
-                dispatcherConfig.finalizeBatching()
-                        ? new GroupCommitEventStore(
-                                eventStore, workerId, dispatcherConfig.finalizeBatchMaxSize())
-                        : eventStore;
-
-        // Wrap once here so both the dispatcher and the publisher share the same shielded instance.
+        // Reuse the dispatcher tracer when the builder also constructs the publisher.
         OutboxTracer safeTracer = SafeOutboxTracer.wrap(tracer);
 
         HandlerDispatcher dispatcher =
                 HandlerDispatcher.builder()
-                        .store(dispatcherStore)
+                        .store(eventStore)
                         .locker(locker)
                         .serializerRegistry(serializerRegistry)
                         .handlerResolver(handlerResolver)
@@ -569,34 +572,18 @@ public final class OutboxEngineBuilder {
             pollers.add(poller);
         }
 
-        OutboxEventPublisher publisher =
-                DefaultOutboxEventPublisher.builder()
-                        .store(eventStore)
-                        .serializer(eventSerializer)
-                        .writeSerializerOverrides(writeSerializerOverrides)
-                        .clock(clock)
-                        .transactionContext(
-                                txContext != null ? txContext : TransactionContext.alwaysActive())
-                        .noTransactionPolicy(noTxPolicy)
-                        .listener(listener)
-                        .waker(hub)
-                        .tracer(safeTracer)
-                        .tracePolicy(tracePolicy)
-                        .tracePolicyOverrides(tracePolicyOverrides)
-                        .deferredPropagation(deferredPropagation)
-                        .linkThreshold(linkThreshold)
-                        .build();
-
-        // Per-consumer transaction-context defaults (ADR-0038): the publisher assumes a
-        // transaction, the tracker assumes none — each the default that does not break its
-        // plain-Java use. The archive is consulted only when the store actually archives.
-        OutboxEventTracker tracker =
-                DefaultOutboxEventTracker.builder()
-                        .store(eventStore)
-                        .admin(archiveEnabled ? admin : null)
-                        .transactionContext(
-                                txContext != null ? txContext : TransactionContext.neverActive())
-                        .build();
+        OutboxEventPublisher enginePublisher =
+                publisher != null
+                        ? publisher
+                        : buildPublisher(eventStore, eventSerializer, listener, hub, safeTracer);
+        OutboxEventTracker engineTracker =
+                tracker != null
+                        ? tracker
+                        : DefaultOutboxEventTracker.builder()
+                                .store(eventStore)
+                                .admin(archiveEnabled ? admin : null)
+                                .transactionContext(txContext)
+                                .build();
 
         HeartbeatTask heartbeat = new HeartbeatTask(workerRegistry, workerInfo, clock, listener);
         OrphanRecoveryTask orphanTask =
@@ -636,7 +623,17 @@ public final class OutboxEngineBuilder {
         Duration staleClaimThreshold =
                 resolveStaleClaimThreshold(maintenanceConfig, executorConfigs.values());
         StaleClaimSweeperTask staleClaimSweeper = null;
-        if (staleClaimThreshold != null) {
+        if (staleClaimThreshold == null) {
+            log.info(
+                    "Local claim recovery disabled because this instance polls no event types and"
+                            + " has no explicit stale-claim threshold");
+        } else if (!supportsLocalRecovery(eventStore)) {
+            log.warn(
+                    "Local claim recovery disabled for {}. Implement"
+                            + " EventStore.localClaimRecovery() or override sweepStaleOwned() to"
+                            + " recover abandoned claims on a live worker",
+                    eventStore.getClass().getName());
+        } else {
             staleClaimSweeper =
                     StaleClaimSweeperTask.builder()
                             .workerId(workerId)
@@ -647,11 +644,6 @@ public final class OutboxEngineBuilder {
                             .interval(maintenanceConfig.staleClaimSweepInterval())
                             .batchSize(maintenanceConfig.reclaimBatchSize())
                             .build();
-        } else {
-            log.info(
-                    "stale-claim sweeper disabled on this instance: it polls no event type, so"
-                        + " there is no handler-max-runtime to derive a safe threshold from; set"
-                        + " maintenance.stale-claim-threshold explicitly to sweep from here");
         }
         MaintenanceScheduler maintenance =
                 MaintenanceScheduler.builder()
@@ -671,8 +663,8 @@ public final class OutboxEngineBuilder {
                         workerInfo,
                         eventStore,
                         clock,
-                        publisher,
-                        tracker,
+                        enginePublisher,
+                        engineTracker,
                         maintenance,
                         heartbeat,
                         pollers,
@@ -685,18 +677,30 @@ public final class OutboxEngineBuilder {
     }
 
     /**
-     * The sweep threshold must exceed every per-type {@code handlerMaxRuntime}: the sweeper cannot
-     * see any JVM's in-flight registry, so a smaller threshold would reclaim a legitimately
-     * long-running handler's row on another pod. When unset, derive {@code 2 × max}; an explicit
-     * value that violates the invariant fails the build. Heterogeneous fleets (a rolling deploy
-     * that raises {@code handlerMaxRuntime}) should set the threshold explicitly with headroom.
+     * A legacy adapter can override the single-phase operation without advertising any
+     * capability. Check once during assembly, without running a probe against live claims.
      */
+    private static boolean supportsLocalRecovery(EventStore store) {
+        if (store.localClaimRecovery().isPresent()) return true;
+        try {
+            return store.getClass()
+                            .getMethod(
+                                    "sweepStaleOwned",
+                                    Duration.class,
+                                    int.class,
+                                    WorkerId.class,
+                                    Set.class)
+                            .getDeclaringClass()
+                    != EventStore.class;
+        } catch (NoSuchMethodException e) {
+            // Keep the compatible single-phase path if reflection metadata is unavailable.
+            return true;
+        }
+    }
+
     /**
-     * The sweeper's threshold: the explicit {@code staleClaimThreshold}, else twice the largest
-     * per-type {@code handlerMaxRuntime} of the types this instance polls. An instance that polls
-     * no type — publish-only (ADR-0029) — has nothing to derive from and gets {@code null}: no
-     * sweeper. Deriving {@code ZERO} there would make it reset every in-flight claim of the whole
-     * fleet on each sweep (ADR-0029 amendment of 2026-09-04).
+     * Use the explicit threshold or twice the largest handler runtime among locally polled
+     * types. Publish-only engines need an explicit threshold to enable a local sweep.
      */
     static @Nullable Duration resolveStaleClaimThreshold(
             MaintenanceConfig maintenance, Collection<EventTypeConfig> typeConfigs) {
@@ -716,8 +720,7 @@ public final class OutboxEngineBuilder {
                             + explicit
                             + ") must exceed the largest per-type handlerMaxRuntime ("
                             + maxRuntime
-                            + ") — otherwise the sweeper would reclaim rows of legitimately running"
-                            + " handlers on other instances");
+                            + ")");
         }
         return explicit;
     }
@@ -725,6 +728,40 @@ public final class OutboxEngineBuilder {
     // ---------------------------------------------------------------------------------------------
     // defaults
     // ---------------------------------------------------------------------------------------------
+
+    private OutboxListenerRegistry resolveListenerRegistry() {
+        if (listenerRegistry != null) {
+            return listenerRegistry;
+        }
+        var registry = new OutboxListenerRegistry(listeners);
+        if (includeLoggingListener) {
+            registry.add(new LoggingOutboxListener());
+        }
+        return registry;
+    }
+
+    private OutboxEventPublisher buildPublisher(
+            EventStore eventStore,
+            EventSerializer eventSerializer,
+            OutboxListenerRegistry listener,
+            PollerWakeHub hub,
+            OutboxTracer safeTracer) {
+        return DefaultOutboxEventPublisher.builder()
+                .store(eventStore)
+                .serializer(eventSerializer)
+                .writeSerializerOverrides(writeSerializerOverrides)
+                .clock(clock)
+                .transactionContext(txContext)
+                .noTransactionPolicy(noTxPolicy)
+                .listener(listener)
+                .waker(hub)
+                .tracer(safeTracer)
+                .tracePolicy(tracePolicy)
+                .tracePolicyOverrides(tracePolicyOverrides)
+                .deferredPropagation(deferredPropagation)
+                .linkThreshold(linkThreshold)
+                .build();
+    }
 
     private static Function<EventTypeConfig, ExecutorService> defaultExecutorFactory() {
         return cfg -> {

@@ -40,17 +40,15 @@ import io.github.bams22.outboxer.api.observer.UnknownEventTypeInfo;
 import io.github.bams22.outboxer.api.observer.WorkerDeregisteredInfo;
 import io.github.bams22.outboxer.api.observer.WorkerGracefulStopInfo;
 import io.github.bams22.outboxer.api.observer.WorkerRegisteredInfo;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Default {@link OutboxListener} that routes engine callbacks to SLF4J. Hot-path callbacks ({@code
  * onEventPublished}, {@code onEventClaimed}, {@code onEventProcessed}) log at DEBUG; lifecycle
  * transitions at INFO; storage / handler / lock failures at WARN.
  */
+@Slf4j
 public final class LoggingOutboxListener implements OutboxListener {
-
-    private static final Logger log = LoggerFactory.getLogger(LoggingOutboxListener.class);
 
     @Override
     public void onEventPublished(EventPublishedInfo info) {

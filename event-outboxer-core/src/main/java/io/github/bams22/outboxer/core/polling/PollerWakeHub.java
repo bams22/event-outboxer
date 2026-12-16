@@ -11,8 +11,7 @@ package io.github.bams22.outboxer.core.polling;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Routes {@link PollerWaker#wake(String)} calls to the per-type {@link Poller} instances of this
@@ -20,9 +19,8 @@ import org.slf4j.LoggerFactory;
  * {@link PollerWaker} interface. In the Spring Boot starter the hub is a shared bean because the
  * {@code OutboxEventPublisher} bean is constructed independently of the engine.
  */
+@Slf4j
 public final class PollerWakeHub implements PollerWaker {
-
-    private static final Logger log = LoggerFactory.getLogger(PollerWakeHub.class);
 
     private final ConcurrentMap<String, Poller> targets = new ConcurrentHashMap<>();
 

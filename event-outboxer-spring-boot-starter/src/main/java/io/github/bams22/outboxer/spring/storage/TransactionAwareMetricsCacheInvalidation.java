@@ -14,8 +14,7 @@ import io.github.bams22.outboxer.spi.MetricsSnapshotCache;
 import io.github.bams22.outboxer.spi.OutboxMetricsSnapshot;
 import java.util.Objects;
 import java.util.Optional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * {@link MetricsSnapshotCache} decorator that holds an {@link #invalidate()} until the caller's
@@ -42,10 +41,8 @@ import org.slf4j.LoggerFactory;
  * reported as failed because a cache backend was unreachable, and at after-commit time there is no
  * caller left to report to anyway.
  */
+@Slf4j
 final class TransactionAwareMetricsCacheInvalidation implements MetricsSnapshotCache {
-
-    private static final Logger log =
-            LoggerFactory.getLogger(TransactionAwareMetricsCacheInvalidation.class);
 
     private final MetricsSnapshotCache delegate;
     private final TransactionContext transactions;

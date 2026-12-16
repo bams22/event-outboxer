@@ -24,8 +24,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * {@link EntityLocker} backed by PostgreSQL session-scoped advisory locks (see ADR-0012 and risk #7
@@ -75,9 +74,8 @@ import org.slf4j.LoggerFactory;
  * call short on a platform thread; the wait ends at {@code maxWait} at the latest with the
  * interrupt status untouched, which is what the SPI contract permits for native adapters.
  */
+@Slf4j
 public final class PgAdvisoryLocker implements EntityLocker {
-
-    private static final Logger log = LoggerFactory.getLogger(PgAdvisoryLocker.class);
 
     private final DataSource dataSource;
 

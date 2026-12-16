@@ -26,6 +26,7 @@ import io.github.bams22.outboxer.spi.ClaimRequest;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
 import io.github.bams22.outboxer.spi.EventStore;
+import io.github.bams22.outboxer.spi.LocalClaimRecovery;
 import io.github.bams22.outboxer.spi.MetricsSnapshotCache;
 import io.github.bams22.outboxer.spi.OutboxMetricsSnapshot;
 import io.github.bams22.outboxer.spi.OutboxMetricsSnapshot.EventTypeStats;
@@ -64,8 +65,10 @@ import org.jspecify.annotations.Nullable;
  */
 public final class PostgresEventStore implements EventStore {
 
+    private final ConnectionSupplier connections;
     private final OutboxJdbcRunner jdbc;
     private final SchemaResolver tables;
+    private final LocalClaimRecovery localRecovery;
     private final PostgresStorageProperties properties;
     private final Clock clock;
 
@@ -90,6 +93,7 @@ public final class PostgresEventStore implements EventStore {
             PostgresStorageProperties properties,
             Clock clock,
             MetricsSnapshotCache metricsCache) {
+        this.connections = connections;
         this.jdbc =
                 new OutboxJdbcRunner(
                         Objects.requireNonNull(connections, "connections must not be null"));
@@ -97,6 +101,7 @@ public final class PostgresEventStore implements EventStore {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.metricsCache = Objects.requireNonNull(metricsCache, "metricsCache must not be null");
         this.tables = new SchemaResolver(properties);
+        this.localRecovery = new PostgresLocalClaimRecovery(jdbc, tables);
 
         // Unconditional, keyed or not (ADR-0037): duplicates of a dedup key are collapsed by the
         // claim statement, never by the insert. A duplicate primary key still raises normally.
@@ -175,15 +180,15 @@ public final class PostgresEventStore implements EventStore {
         // Served by idx_events_processing_claimed_at (partial, WHERE status='PROCESSING') — the
         // index V001 created for exactly this scan. DB-clock comparison, consistent with findDead.
         this.sqlSweepStale =
-                "UPDATE "
-                        + tables.events()
-                        + " SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL, "
-                        + "attempts = attempts + 1, version = version + 1, "
-                        + "last_fail_reason = 'swept: stale PROCESSING claim', run_at = now() "
-                        + "WHERE id IN (SELECT id FROM "
+                "WITH candidates AS (SELECT id FROM "
                         + tables.events()
                         + " WHERE status = 'PROCESSING' AND claimed_at < now() - make_interval(secs"
-                        + " => ?) LIMIT ?)";
+                        + " => ?) ORDER BY claimed_at LIMIT ? FOR UPDATE SKIP LOCKED) UPDATE "
+                        + tables.events()
+                        + " e SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL, "
+                        + "attempts = attempts + 1, version = version + 1, "
+                        + "last_fail_reason = 'swept: stale PROCESSING claim', run_at = now() "
+                        + "FROM candidates c WHERE e.id = c.id AND e.status = 'PROCESSING'";
 
         this.sqlReclaimOrphans =
                 "UPDATE "
@@ -223,11 +228,11 @@ public final class PostgresEventStore implements EventStore {
      * a locking clause cannot carry {@code DISTINCT} —, {@code dup} locks every other due PENDING
      * row of those keys, inside the batch and beyond it up to {@link #CLAIM_DEDUP_SWEEP_CAP} rows,
      * skipping rows another worker holds, and {@code gone} deletes them (moving them to the archive
-     * first when archiving is on, marked {@code coalesced at claim}). The final UPDATE claims the
-     * picked rows minus the duplicates, so every row is touched by exactly one data-modifying
-     * sub-statement, as PostgreSQL requires; {@code swept} aggregates the swept rows once per key,
-     * and the {@code RETURNING} carries, per representative, the ids and stored carriers of the
-     * rows swept for its key, so the dispatcher can report and link them.
+     * first when archiving is on, marked {@code coalesced at claim}). Only keyless rows and
+     * representatives enter {@code claimed}. A duplicate beyond the sweep cap stays PENDING
+     * even if it is in {@code picked}. The final SELECT attaches the ids and trace contexts
+     * aggregated in {@code swept} and restores the requested order, which an UPDATE's
+     * {@code RETURNING} need not preserve.
      *
      * <p>Correctness without a publisher-side pin: only committed rows are visible to {@code dup},
      * and the sweep precedes the handler by construction, so every publish that was swept had
@@ -243,7 +248,7 @@ public final class PostgresEventStore implements EventStore {
                                 + events
                                 + " e USING dup WHERE e.id = dup.id RETURNING "
                                 + qualified("e", IMMUTABLE_COLUMNS)
-                                + ", e.attempts, e.created_at, e.run_at, '"
+                                + ", e.attempts, e.created_at, e.run_at, e.version, '"
                                 + COALESCED_REASON
                                 + "' AS last_fail_reason), archived AS (INSERT INTO "
                                 + tables.archive()
@@ -284,17 +289,17 @@ public final class PostgresEventStore implements EventStore {
                 + "  SELECT dedup_key, array_agg(id ORDER BY id) AS ids,"
                 + " array_agg(trace_context::text ORDER BY id) AS contexts FROM gone GROUP BY"
                 + " dedup_key"
-                + ") "
-                + "UPDATE "
+                + "), claimed AS (UPDATE "
                 + events
                 + " e SET status = 'PROCESSING', claimed_by = ?, claimed_at = now(),"
-                + " version = version + 1 FROM picked LEFT JOIN swept s ON s.dedup_key ="
-                + " picked.dedup_key WHERE e.id = picked.id"
-                + " AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = e.id)"
+                + " version = version + 1 FROM picked WHERE e.id = picked.id"
+                + " AND (picked.dedup_key IS NULL OR picked.id IN (SELECT id FROM keep))"
                 + " RETURNING "
                 + qualified("e", IMMUTABLE_COLUMNS)
-                + ", e.attempts, e.created_at, e.claimed_at, e.version, s.ids AS coalesced_ids,"
-                + " s.contexts AS coalesced_contexts";
+                + ", e.attempts, e.created_at, e.run_at, e.claimed_at, e.version)"
+                + " SELECT c.*, s.ids AS coalesced_ids, s.contexts AS coalesced_contexts"
+                + " FROM claimed c LEFT JOIN swept s ON s.dedup_key = c.dedup_key"
+                + " ORDER BY c.priority DESC, c.run_at";
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -648,41 +653,15 @@ public final class PostgresEventStore implements EventStore {
     }
 
     @Override
+    public Optional<LocalClaimRecovery> localClaimRecovery() {
+        return Optional.of(localRecovery);
+    }
+
+    @Override
     public int sweepStaleOwned(
             java.time.Duration olderThan, int limit, WorkerId workerId, Set<UUID> protectedIds) {
-        Objects.requireNonNull(olderThan);
-        Objects.requireNonNull(workerId);
-        Objects.requireNonNull(protectedIds);
-        if (limit <= 0) throw new IllegalArgumentException("limit must be positive");
-        String sql =
-                "WITH candidates AS (SELECT id FROM "
-                        + tables.events()
-                        + " WHERE status = 'PROCESSING' AND claimed_by = ? AND claimed_at < now() -"
-                        + " make_interval(secs => ?) AND NOT (id = ANY(?)) ORDER BY claimed_at"
-                        + " LIMIT ? FOR UPDATE SKIP LOCKED) UPDATE "
-                        + tables.events()
-                        + " e SET status = 'PENDING', claimed_by = NULL,"
-                        + " claimed_at = NULL, attempts = attempts + 1, version = version + 1,"
-                        + " last_fail_reason = 'swept: abandoned local claim', run_at = now()"
-                        + " FROM candidates c WHERE e.id = c.id";
-        try {
-            return jdbc.doWork(
-                    connection -> {
-                        java.sql.Array ids =
-                                connection.createArrayOf("uuid", protectedIds.toArray());
-                        try (java.sql.PreparedStatement ps = connection.prepareStatement(sql)) {
-                            ps.setString(1, workerId.value());
-                            ps.setDouble(2, olderThan.toMillis() / 1000.0);
-                            ps.setArray(3, ids);
-                            ps.setInt(4, limit);
-                            return ps.executeUpdate();
-                        } finally {
-                            ids.free();
-                        }
-                    });
-        } catch (SQLException ex) {
-            throw new EventStoreException("sweepStaleOwned failed", ex);
-        }
+        var candidates = localRecovery.find(olderThan, limit, workerId, protectedIds);
+        return localRecovery.reclaim(olderThan, workerId, candidates);
     }
 
     @Override
@@ -702,6 +681,10 @@ public final class PostgresEventStore implements EventStore {
         } catch (SQLException ex) {
             throw new EventStoreException("sweepStale failed", ex);
         }
+    }
+
+    boolean sharesWorkers(ConnectionSupplier supplier, SchemaResolver schema) {
+        return connections == supplier && tables.workers().equals(schema.workers());
     }
 
     @Override

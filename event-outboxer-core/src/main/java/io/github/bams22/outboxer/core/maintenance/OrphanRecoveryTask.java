@@ -20,12 +20,15 @@ import io.github.bams22.outboxer.spi.WorkerRegistry;
 import java.util.List;
 import java.util.Objects;
 import lombok.Builder;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * Periodic task that finds stale-heartbeat workers, reclaims their claimed events back to {@code
+ * Recovers dead workers' claims. A co-located registry can atomically fence expired workers
+ * and recover aged claims with no owner row, even when no heartbeat has expired this tick.
+ * Other adapter pairings retain the portable recovery sequence below.
+ *
+ * <p>Periodic task that finds stale-heartbeat workers, reclaims their claimed events back to {@code
  * PENDING}, and removes the dead worker rows. {@code reclaimOrphans} and {@code removeDead} are two
  * independent calls (each atomic on its own, not jointly): if {@code removeDead} fails after a
  * successful reclaim, the dead worker rows survive until the next pass, where reclaiming their (now
@@ -39,9 +42,8 @@ import org.slf4j.LoggerFactory;
  * <p><b>Construction.</b> {@code OrphanRecoveryTask.builder()} — see the constructor for required
  * collaborators and defaults.
  */
+@Slf4j
 public final class OrphanRecoveryTask implements Runnable {
-
-    private static final Logger log = LoggerFactory.getLogger(OrphanRecoveryTask.class);
 
     private final WorkerRegistry registry;
     private final EventStore store;
@@ -70,6 +72,20 @@ public final class OrphanRecoveryTask implements Runnable {
 
     @Override
     public void run() {
+        var coordinated =
+                registry.recoverOrphans(store, config.deadThreshold(), config.reclaimBatchSize());
+        if (coordinated.isPresent()) {
+            var result = coordinated.get();
+            if (!result.deadWorkers().isEmpty()) {
+                listener.onOrphansReclaimed(
+                        new OrphansReclaimedInfo(result.deadWorkers(), result.reclaimed()));
+            }
+            if (result.missingOwners() > 0) {
+                listener.onOrphansReclaimed(
+                        new OrphansReclaimedInfo(List.of(), result.missingOwners()));
+            }
+            return;
+        }
         List<WorkerInfo> dead =
                 registry.findDead(config.deadThreshold(), config.reclaimBatchSize());
         if (dead.isEmpty()) {

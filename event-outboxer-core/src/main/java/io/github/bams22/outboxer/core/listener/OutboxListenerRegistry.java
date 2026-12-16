@@ -40,12 +40,12 @@ import io.github.bams22.outboxer.api.observer.UnknownEventTypeInfo;
 import io.github.bams22.outboxer.api.observer.WorkerDeregisteredInfo;
 import io.github.bams22.outboxer.api.observer.WorkerGracefulStopInfo;
 import io.github.bams22.outboxer.api.observer.WorkerRegisteredInfo;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Fan-out implementation of {@link OutboxListener}. The engine interacts with a single listener
@@ -53,9 +53,8 @@ import org.slf4j.LoggerFactory;
  * thrown by one listener are caught and logged — they do not prevent other listeners from receiving
  * the same event, and they never propagate back into the engine's processing flow.
  */
+@Slf4j
 public final class OutboxListenerRegistry implements OutboxListener {
-
-    private static final Logger log = LoggerFactory.getLogger(OutboxListenerRegistry.class);
 
     private final List<OutboxListener> listeners;
 
@@ -230,6 +229,11 @@ public final class OutboxListenerRegistry implements OutboxListener {
     @Override
     public void onMaintenanceRunCompleted(MaintenanceRunInfo info) {
         broadcast(l -> l.onMaintenanceRunCompleted(info), info);
+    }
+
+    @Override
+    public void onMaintenanceRunCompleted(MaintenanceRunInfo info, Duration elapsed) {
+        broadcast(l -> l.onMaintenanceRunCompleted(info, elapsed), info);
     }
 
     @Override

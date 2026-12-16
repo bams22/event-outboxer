@@ -45,7 +45,7 @@ final class InProcessFleet implements WorkerFleet {
                             id,
                             false,
                             env.ledger(),
-                            false));
+                            null));
             ids.add(id);
         }
         return ids;

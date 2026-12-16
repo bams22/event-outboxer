@@ -58,6 +58,13 @@ class MicrometerOutboxListenerTest {
     }
 
     @Test
+    void missingWorkerRecoveryHasASeparateCounter() {
+        listener.onOrphansReclaimed(new OrphansReclaimedInfo(List.of(), 3));
+        assertThat(registry.counter("event_outboxer.orphans.missing_owner").count()).isEqualTo(3);
+        assertThat(registry.counter("event_outboxer.orphans.reclaimed").count()).isEqualTo(3);
+    }
+
+    @Test
     void publishedIncrementsPerEventTypeCounter() {
         listener.onEventPublished(published("ORDER"));
         listener.onEventPublished(published("ORDER"));
@@ -475,13 +482,20 @@ class MicrometerOutboxListenerTest {
     @Test
     void maintenanceRunsTagTaskAndResult() {
         listener.onMaintenanceRunCompleted(
-                new MaintenanceRunInfo("heartbeat", MaintenanceRunInfo.Result.OK, null));
+                new MaintenanceRunInfo("heartbeat", MaintenanceRunInfo.Result.OK, null),
+                Duration.ofMillis(35));
         listener.onMaintenanceRunCompleted(
                 new MaintenanceRunInfo(
                         "retention",
                         MaintenanceRunInfo.Result.FAILED,
                         new RuntimeException("boom")));
 
+        assertThat(
+                        registry.get("event_outboxer.maintenance.duration")
+                                .tag("task", "heartbeat")
+                                .timer()
+                                .totalTime(TimeUnit.MILLISECONDS))
+                .isEqualTo(35);
         assertThat(
                         registry.counter(
                                         "event_outboxer.maintenance.runs",

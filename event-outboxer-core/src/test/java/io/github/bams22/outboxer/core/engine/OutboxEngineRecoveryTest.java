@@ -10,6 +10,8 @@
 package io.github.bams22.outboxer.core.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import io.github.bams22.outboxer.api.handle.EventContext;
@@ -39,8 +41,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -69,6 +74,84 @@ class OutboxEngineRecoveryTest {
     void teardown() {
         if (engine != null && engine.isLifecycleActive()) {
             engine.stop(Duration.ofSeconds(2));
+        }
+    }
+
+    @Test
+    void restartWaitsForThePreviousPollerToLeaveItsClaim() throws Exception {
+        var blocked = new CompletableFuture<Void>();
+        CountDownLatch entered = new CountDownLatch(1);
+        engine =
+                fastEngine(cfg -> cfg)
+                        .handler(handler("ACTIVE", (ctx, value) -> EventOutcome.success()))
+                        .pollStrategy(
+                                (type, worker, count) -> {
+                                    entered.countDown();
+                                    blocked.join();
+                                    return List.of();
+                                })
+                        .build();
+        engine.start();
+        try {
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            engine.stop(Duration.ofMillis(100));
+            assertThatThrownBy(engine::start).isInstanceOf(IllegalStateException.class);
+        } finally {
+            blocked.complete(null);
+        }
+        await().atMost(Duration.ofSeconds(3))
+                .untilAsserted(
+                        () -> {
+                            if (!engine.isLifecycleActive())
+                                assertThatCode(engine::start).doesNotThrowAnyException();
+                            assertThat(engine.isLifecycleActive()).isTrue();
+                        });
+    }
+
+    @Test
+    void diagnosticsCompareStoredTypesWithActualPollersAndIgnoreFutureLag() {
+        engine =
+                fastEngine(cfg -> cfg)
+                        .handler(handler("ACTIVE", (ctx, value) -> EventOutcome.success()))
+                        .build();
+        var later = Instant.now().plusSeconds(3600);
+        engine.publisher().publish(EventType.of("RETIRED", String.class), "legacy");
+        engine.publisher().publish(EventType.of("ACTIVE", String.class), "later", later);
+        var types = engine.pendingTypes();
+        assertThat(types).hasSize(2);
+        assertThat(types.getFirst().eventType()).isEqualTo("ACTIVE");
+        assertThat(types.getFirst().hasLocalPoller()).isTrue();
+        assertThat(types.getFirst().overdueMillis()).isZero();
+        assertThat(types.getFirst().oldestPendingRunAt()).isEqualTo(later.toString());
+        assertThat(types.getLast().eventType()).isEqualTo("RETIRED");
+        assertThat(types.getLast().hasLocalPoller()).isFalse();
+    }
+
+    @Test
+    void shutdownIsBoundedEvenIfStorageIgnoresInterrupts() throws Exception {
+        var blocked = new CompletableFuture<Void>();
+        CountDownLatch entered = new CountDownLatch(1);
+        var stalled =
+                new DelegatingEventStore(store) {
+                    @Override
+                    public int releaseClaimed(WorkerId id, Instant now) {
+                        entered.countDown();
+                        blocked.join();
+                        return super.releaseClaimed(id, now);
+                    }
+                };
+        engine = fastEngineOn(stalled, cfg -> cfg).publishOnly(true).build();
+        engine.start();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var stop = executor.submit(() -> engine.stop(Duration.ofMillis(150)));
+            try {
+                assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                stop.get(2, TimeUnit.SECONDS);
+                assertThat(registry.findById(engine.workerId())).isPresent();
+                assertThatThrownBy(engine::start).isInstanceOf(IllegalStateException.class);
+            } finally {
+                blocked.complete(null);
+            }
         }
     }
 
