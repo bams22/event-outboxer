@@ -43,3 +43,4 @@ target/
 !**/*.md
 
 docs/notes
+.codex
