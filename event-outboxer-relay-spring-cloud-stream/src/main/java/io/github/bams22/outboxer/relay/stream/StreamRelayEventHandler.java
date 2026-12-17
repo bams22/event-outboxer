@@ -29,7 +29,7 @@ import org.springframework.messaging.support.MessageBuilder;
  * tracing and metrics all apply.
  *
  * <p>Header assembly: envelope headers are copied first, then the {@code contentType} header and
- * the configured message-key header are set on top — the explicit envelope fields win on collision.
+ * the configured message-key header are set on top. Relay identity headers are reserved.
  * The key is written as UTF-8 bytes, matching the Kafka binder's default {@code
  * ByteArraySerializer} key serializer.
  *
@@ -52,6 +52,11 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
     public static final String DEFAULT_MESSAGE_KEY_HEADER = "kafka_messageKey";
 
     public static final String EVENT_ID_HEADER = "outboxer_eventId";
+
+    /**
+     * The immediate archived source of an operator-requested copy.
+     */
+    public static final String ORIGINAL_EVENT_ID_HEADER = "outboxer_originalEventId";
 
     private static final String LOCK_KEY_PREFIX = "outboxer-stream-relay:";
 
@@ -86,6 +91,18 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
         return StreamEnvelope.EVENT_TYPE;
     }
 
+    /**
+     * The sender actually used for delivery, for administrative binding checks.
+     */
+    AcknowledgedStreamSender acknowledgedSender() {
+        return acknowledgedSender;
+    }
+
+    boolean keyShadowsIdentity() {
+        return EVENT_ID_HEADER.equals(messageKeyHeader)
+                || ORIGINAL_EVENT_ID_HEADER.equals(messageKeyHeader);
+    }
+
     @Override
     public EventOutcome handle(EventContext ctx, StreamEnvelope envelope) {
         Object wirePayload =
@@ -95,7 +112,8 @@ public final class StreamRelayEventHandler implements EventHandler<StreamEnvelop
                         .copyHeaders(envelope.headers())
                         .setHeader(EVENT_ID_HEADER, ctx.eventId().toString())
                         .setHeader(MessageHeaders.CONTENT_TYPE, envelope.contentType());
-        if (messageKeyHeader != null && envelope.key() != null) {
+        // A delivery worker can run separately from the admin and have its own configuration.
+        if (messageKeyHeader != null && envelope.key() != null && !keyShadowsIdentity()) {
             messageBuilder.setHeader(
                     messageKeyHeader, envelope.key().getBytes(StandardCharsets.UTF_8));
         }

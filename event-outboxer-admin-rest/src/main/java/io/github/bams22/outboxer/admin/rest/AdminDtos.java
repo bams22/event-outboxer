@@ -14,10 +14,17 @@ import io.github.bams22.outboxer.domain.Event;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import io.github.bams22.outboxer.spi.AdminCursor;
 import io.github.bams22.outboxer.spi.ArchiveCursor;
+import io.github.bams22.outboxer.spi.OutboxMetricsSnapshot;
+import io.github.bams22.outboxer.spi.RelayJobs;
+import io.github.bams22.outboxer.spi.WorkerStatus;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -28,24 +35,107 @@ public final class AdminDtos {
 
     private AdminDtos() {}
 
-    /**
-     * One event of the active table. The dual payload lane (ADR-0025) maps to exactly one non-null
-     * field: text payloads go out verbatim as {@code payload}, binary payloads as Base64 under
-     * {@code payloadBase64}.
-     */
     public record EventResponse(
-            UUID id,
-            String eventType,
-            String status,
-            int attempts,
-            Instant createdAt,
-            Instant runAt,
-            @Nullable String lastFailReason,
-            String payloadFormat,
-            String payloadClass,
-            @Nullable String payload,
-            @Nullable String payloadBase64,
-            @Nullable String dedupKey) {
+            @Schema(description = "Unique identifier") UUID id,
+            @Schema(description = "Persisted event type") String eventType,
+            @Schema(description = "Event state") String status,
+            @Schema(description = "Processing attempts consumed") int attempts,
+            @Schema(description = "Original publication time", format = "date-time")
+                    Instant createdAt,
+            @Schema(description = "Scheduled processing time", format = "date-time") Instant runAt,
+            @Schema(description = "Last recorded failure or lifecycle reason")
+                    @Nullable String lastFailReason,
+            @Schema(description = "Identifier of the serialization format") String payloadFormat,
+            @Schema(description = "Fully qualified name of the published DTO class")
+                    String payloadClass,
+            @Schema(description = "Text payload when stored in a text format")
+                    @Nullable String payload,
+            @Schema(description = "Base64 payload when stored in a binary format")
+                    @Nullable String payloadBase64,
+            @Schema(description = "Deduplication key when coalescing applies")
+                    @Nullable String dedupKey,
+            @Schema(description = "Configured processing priority") short priority,
+            @Schema(description = "Trace context captured at publication")
+                    Map<String, String> traceContext,
+            @Schema(description = "Identifier of the worker owning the active claim")
+                    @Nullable String claimedBy,
+            @Schema(description = "Time the active claim was acquired", format = "date-time")
+                    @Nullable String claimedAt,
+            @Schema(
+                            description =
+                                    "Time the event entered its current DISABLED state, when known",
+                            format = "date-time",
+                            nullable = true)
+                    @Nullable String disabledAt) {
+
+        public EventResponse(
+                UUID id,
+                String eventType,
+                String status,
+                int attempts,
+                Instant createdAt,
+                Instant runAt,
+                @Nullable String lastFailReason,
+                String payloadFormat,
+                String payloadClass,
+                @Nullable String payload,
+                @Nullable String payloadBase64,
+                @Nullable String dedupKey,
+                short priority,
+                Map<String, String> traceContext,
+                @Nullable String claimedBy,
+                @Nullable String claimedAt) {
+            this(
+                    id,
+                    eventType,
+                    status,
+                    attempts,
+                    createdAt,
+                    runAt,
+                    lastFailReason,
+                    payloadFormat,
+                    payloadClass,
+                    payload,
+                    payloadBase64,
+                    dedupKey,
+                    priority,
+                    traceContext,
+                    claimedBy,
+                    claimedAt,
+                    null);
+        }
+
+        public EventResponse(
+                UUID id,
+                String eventType,
+                String status,
+                int attempts,
+                Instant createdAt,
+                Instant runAt,
+                @Nullable String lastFailReason,
+                String payloadFormat,
+                String payloadClass,
+                @Nullable String payload,
+                @Nullable String payloadBase64,
+                @Nullable String dedupKey) {
+            this(
+                    id,
+                    eventType,
+                    status,
+                    attempts,
+                    createdAt,
+                    runAt,
+                    lastFailReason,
+                    payloadFormat,
+                    payloadClass,
+                    payload,
+                    payloadBase64,
+                    dedupKey,
+                    (short) 0,
+                    Map.of(),
+                    null,
+                    null);
+        }
 
         static EventResponse from(Event e) {
             return new EventResponse(
@@ -60,24 +150,74 @@ public final class AdminDtos {
                     e.payloadClass(),
                     e.payload().text(),
                     base64(e.payload()),
-                    e.dedupKey());
+                    e.dedupKey(),
+                    e.priority(),
+                    e.traceContext(),
+                    e.claimedBy() == null ? null : e.claimedBy().value(),
+                    iso(e.claimedAt()),
+                    iso(e.disabledAt()));
         }
     }
 
-    /** One archived event; payload lanes as in {@link EventResponse}. */
     public record ArchivedEventResponse(
-            UUID id,
-            String eventType,
-            String status,
-            int attempts,
-            Instant createdAt,
-            Instant archivedAt,
-            String archivedBy,
-            String payloadFormat,
-            String payloadClass,
-            @Nullable String payload,
-            @Nullable String payloadBase64,
-            @Nullable String dedupKey) {
+            @Schema(description = "Unique identifier") UUID id,
+            @Schema(description = "Persisted event type") String eventType,
+            @Schema(description = "Event state") String status,
+            @Schema(description = "Processing attempts consumed") int attempts,
+            @Schema(description = "Original publication time", format = "date-time")
+                    Instant createdAt,
+            @Schema(description = "Time the event entered the archive", format = "date-time")
+                    Instant archivedAt,
+            @Schema(description = "Identifier of the worker that archived the event")
+                    String archivedBy,
+            @Schema(description = "Identifier of the serialization format") String payloadFormat,
+            @Schema(description = "Fully qualified name of the published DTO class")
+                    String payloadClass,
+            @Schema(description = "Text payload when stored in a text format")
+                    @Nullable String payload,
+            @Schema(description = "Base64 payload when stored in a binary format")
+                    @Nullable String payloadBase64,
+            @Schema(description = "Deduplication key when coalescing applies")
+                    @Nullable String dedupKey,
+            @Schema(description = "Configured processing priority") short priority,
+            @Schema(description = "Trace context captured at publication")
+                    Map<String, String> traceContext,
+            @Schema(description = "Scheduled processing time", format = "date-time")
+                    @Nullable String runAt,
+            @Schema(description = "Last recorded failure or lifecycle reason")
+                    @Nullable String lastFailReason) {
+
+        public ArchivedEventResponse(
+                UUID id,
+                String eventType,
+                String status,
+                int attempts,
+                Instant createdAt,
+                Instant archivedAt,
+                String archivedBy,
+                String payloadFormat,
+                String payloadClass,
+                @Nullable String payload,
+                @Nullable String payloadBase64,
+                @Nullable String dedupKey) {
+            this(
+                    id,
+                    eventType,
+                    status,
+                    attempts,
+                    createdAt,
+                    archivedAt,
+                    archivedBy,
+                    payloadFormat,
+                    payloadClass,
+                    payload,
+                    payloadBase64,
+                    dedupKey,
+                    (short) 0,
+                    Map.of(),
+                    null,
+                    null);
+        }
 
         static ArchivedEventResponse from(ArchivedEvent e) {
             return new ArchivedEventResponse(
@@ -92,7 +232,11 @@ public final class AdminDtos {
                     e.payloadClass(),
                     e.payload().text(),
                     base64(e.payload()),
-                    e.dedupKey());
+                    e.dedupKey(),
+                    e.priority(),
+                    e.traceContext(),
+                    iso(e.runAt()),
+                    e.lastFailReason());
         }
     }
 
@@ -101,8 +245,10 @@ public final class AdminDtos {
         return bytes != null ? Base64.getEncoder().encodeToString(bytes) : null;
     }
 
-    /** Keyset page; {@code nextCursor} is null on the last page. */
-    public record EventPageResponse(List<EventResponse> events, @Nullable String nextCursor) {
+    public record EventPageResponse(
+            @Schema(description = "Events on this page") List<EventResponse> events,
+            @Schema(description = "Opaque cursor for continuing the current query")
+                    @Nullable String nextCursor) {
 
         static EventPageResponse of(List<Event> page, int requestedLimit) {
             List<EventResponse> items = page.stream().map(EventResponse::from).toList();
@@ -111,97 +257,241 @@ public final class AdminDtos {
         }
     }
 
-    /** Bulk re-enable request. */
+    public record ArchivePageResponse(
+            @Schema(description = "Events on this page") List<ArchivedEventResponse> events,
+            @Schema(description = "Opaque cursor for continuing the current query")
+                    @Nullable String nextCursor,
+            @Schema(description = "Whether the adapter supplies these data") boolean available) {
+
+        static ArchivePageResponse of(List<ArchivedEvent> page, int requestedLimit) {
+            List<ArchivedEventResponse> items =
+                    page.stream().map(ArchivedEventResponse::from).toList();
+            String next =
+                    page.size() < requestedLimit
+                            ? null
+                            : encodeArchiveCursor(
+                                    new ArchiveCursor(
+                                            page.getLast().archivedAt(), page.getLast().id()));
+            return new ArchivePageResponse(items, next, true);
+        }
+    }
+
+    public record OverviewResponse(
+            @Schema(description = "Number of pending events") long totalPending,
+            @Schema(description = "Number of events being processed") long totalProcessing,
+            @Schema(description = "Number of disabled events") long totalDisabled,
+            @Schema(
+                            description = "Earliest scheduled time among pending events",
+                            format = "date-time")
+                    @Nullable String oldestPendingRunAt,
+            @Schema(
+                            description = "Earliest claim time among processing events",
+                            format = "date-time")
+                    @Nullable String oldestClaimedAt,
+            @Schema(description = "Time the metrics snapshot was taken", format = "date-time")
+                    String takenAt,
+            @Schema(description = "Stream relay administration is available") boolean relayEnabled,
+            @Schema(description = "Bulk relay administration is available")
+                    boolean relayBulkEnabled,
+            @Schema(description = "Default bulk relay messages per second when available")
+                    @Nullable Integer relayDefaultRate,
+            @Schema(description = "Maximum bulk relay messages per second when available")
+                    @Nullable Integer relayMaxRate) {
+
+        public OverviewResponse(
+                long totalPending,
+                long totalProcessing,
+                long totalDisabled,
+                @Nullable String oldestPendingRunAt,
+                @Nullable String oldestClaimedAt,
+                String takenAt) {
+            this(
+                    totalPending,
+                    totalProcessing,
+                    totalDisabled,
+                    oldestPendingRunAt,
+                    oldestClaimedAt,
+                    takenAt,
+                    false);
+        }
+
+        public OverviewResponse(
+                long totalPending,
+                long totalProcessing,
+                long totalDisabled,
+                @Nullable String oldestPendingRunAt,
+                @Nullable String oldestClaimedAt,
+                String takenAt,
+                boolean relayEnabled) {
+            this(
+                    totalPending,
+                    totalProcessing,
+                    totalDisabled,
+                    oldestPendingRunAt,
+                    oldestClaimedAt,
+                    takenAt,
+                    relayEnabled,
+                    false,
+                    null,
+                    null);
+        }
+
+        static OverviewResponse from(
+                OutboxMetricsSnapshot snapshot, boolean relayEnabled, @Nullable RelayJobs jobs) {
+            return new OverviewResponse(
+                    snapshot.totalPending(),
+                    snapshot.totalProcessing(),
+                    snapshot.totalDisabled(),
+                    iso(snapshot.oldestPendingRunAt()),
+                    iso(snapshot.oldestClaimedAt()),
+                    snapshot.takenAt().toString(),
+                    relayEnabled,
+                    jobs != null,
+                    jobs == null ? null : jobs.defaultRate(),
+                    jobs == null ? null : jobs.maxRate());
+        }
+    }
+
+    public record WorkersResponse(
+            @Schema(description = "Workers registered in the current store")
+                    List<WorkerResponse> workers,
+            @Schema(description = "Whether the adapter supplies these data") boolean available) {}
+
+    public record WorkerResponse(
+            @Schema(description = "Unique identifier") String id,
+            @Schema(description = "Worker host name") String host,
+            @Schema(description = "Operating system process ID") @Nullable Integer pid,
+            @Schema(description = "Time the worker started", format = "date-time")
+                    @Nullable String startedAt,
+            @Schema(description = "Most recent recorded worker heartbeat", format = "date-time")
+                    @Nullable String lastHeartbeat,
+            @Schema(description = "Whether the worker has requested graceful shutdown")
+                    @Nullable Boolean gracefulStop) {
+
+        static WorkerResponse from(WorkerStatus status) {
+            var info = status.info();
+            return new WorkerResponse(
+                    info.id().value(),
+                    info.host(),
+                    info.pid(),
+                    iso(info.startedAt()),
+                    iso(status.lastHeartbeat()),
+                    status.gracefulStop());
+        }
+    }
+
+    private static @Nullable String iso(@Nullable Instant instant) {
+        return instant == null ? null : instant.toString();
+    }
+
     public record ReenableAllRequest(
-            String eventType, @Nullable Instant createdBefore, @Nullable Integer limit) {
+            @Schema(description = "Persisted event type") @Nullable String eventType,
+            @Schema(
+                            description = "Exclusive upper bound for the event creation time",
+                            format = "date-time")
+                    @Nullable Instant createdBefore,
+            @Schema(description = "Maximum number of rows to affect") @Nullable Integer limit) {
 
         int limitOrDefault() {
             return limit == null ? 100 : limit;
         }
     }
 
-    /** Purge request for DISABLED rows. */
     public record PurgeDisabledRequest(
-            Instant olderThan, @Nullable String eventType, @Nullable Integer limit) {
+            @Schema(
+                            description =
+                                    "Exclusive upper bound for the disabled event creation time",
+                            format = "date-time")
+                    @Nullable Instant olderThan,
+            @Schema(description = "Persisted event type") @Nullable String eventType,
+            @Schema(description = "Maximum number of rows to affect") @Nullable Integer limit) {
 
         int limitOrDefault() {
             return limit == null ? 1000 : limit;
         }
     }
 
-    /** Purge request for archive rows. */
-    public record PurgeArchiveRequest(Instant archivedBefore, @Nullable Integer limit) {
+    public record PurgeArchiveRequest(
+            @Schema(
+                            description = "Exclusive upper bound for the archive timestamp",
+                            format = "date-time")
+                    @Nullable Instant archivedBefore,
+            @Schema(description = "Maximum number of rows to affect") @Nullable Integer limit) {
 
         int limitOrDefault() {
             return limit == null ? 1000 : limit;
         }
     }
 
-    /**
-     * Bulk replay-from-archive request (ADR-0033); both window bounds are exclusive. {@code cursor}
-     * continues a sweep — pass back the {@code nextCursor} of the previous response.
-     */
     public record ReplayAllRequest(
-            String eventType,
-            @Nullable Instant archivedAfter,
-            @Nullable Instant archivedBefore,
-            @Nullable Integer limit,
-            @Nullable String cursor) {
+            @Schema(description = "Persisted event type") @Nullable String eventType,
+            @Schema(
+                            description = "Exclusive lower bound for the archive timestamp",
+                            format = "date-time")
+                    @Nullable Instant archivedAfter,
+            @Schema(
+                            description = "Exclusive upper bound for the archive timestamp",
+                            format = "date-time")
+                    @Nullable Instant archivedBefore,
+            @Schema(description = "Maximum number of rows to affect") @Nullable Integer limit,
+            @Schema(description = "Opaque cursor returned by the previous replay batch")
+                    @Nullable String cursor) {
 
         int limitOrDefault() {
             return limit == null ? 100 : limit;
         }
     }
 
-    /** Outcome of a single replay-from-archive: {@code REPLAYED}. */
-    public record ReplayResponse(String outcome) {}
+    public record ReplayResponse(
+            @Schema(description = "Result of the replay operation") String outcome) {}
 
-    /**
-     * Counts of a bulk replay plus the cursor to continue from. Rows that stayed archived are
-     * reported as {@code idInUse} (the hot table already holds the id); they do not stop the sweep:
-     * keep calling with {@code nextCursor} until it comes back null.
-     */
-    public record ReplayAllResponse(int replayed, int idInUse, @Nullable String nextCursor) {}
+    public record ReplayAllResponse(
+            @Schema(description = "Number of rows moved out of the archive") int replayed,
+            @Schema(description = "Number of archive rows retained because the ID is active")
+                    int idInUse,
+            @Schema(description = "Opaque cursor for continuing the current query")
+                    @Nullable String nextCursor) {}
 
-    /** Row-count result of a bulk operation. */
-    public record CountResponse(int count) {}
+    public record CountResponse(@Schema(description = "Number of affected rows") int count) {}
 
-    /** Machine-readable error body. */
-    public record ErrorResponse(String error) {}
+    public record ErrorResponse(
+            @Schema(description = "Reason the request could not be completed") String error) {}
 
     /**
      * Opaque page cursor: {@code <iso-instant>_<uuid>} of the last row of the previous page. Full
      * ISO precision — millisecond truncation would make the strict keyset comparison skip rows.
      */
     static @Nullable AdminCursor decodeCursor(@Nullable String cursor) {
-        if (cursor == null || cursor.isBlank()) {
-            return null;
-        }
-        int sep = cursor.indexOf('_');
-        if (sep <= 0) {
-            throw new IllegalArgumentException("malformed cursor: " + cursor);
-        }
-        return new AdminCursor(
-                Instant.parse(cursor.substring(0, sep)),
-                UUID.fromString(cursor.substring(sep + 1)));
+        return decodeCursor(cursor, AdminCursor::new);
     }
 
     static String encodeCursor(Event last) {
         return last.createdAt() + "_" + last.id();
     }
 
-    /** Same wire shape as {@link #decodeCursor}, over the archive's {@code (archivedAt, id)}. */
+    /**
+     * Decode the compound sorting key used by the archive.
+     */
     static @Nullable ArchiveCursor decodeArchiveCursor(@Nullable String cursor) {
+        return decodeCursor(cursor, ArchiveCursor::new);
+    }
+
+    static <T> @Nullable T decodeCursor(
+            @Nullable String cursor, BiFunction<Instant, UUID, T> constructor) {
         if (cursor == null || cursor.isBlank()) {
             return null;
         }
         int sep = cursor.indexOf('_');
         if (sep <= 0) {
-            throw new IllegalArgumentException("malformed cursor: " + cursor);
+            throw new IllegalArgumentException("malformed cursor");
         }
-        return new ArchiveCursor(
-                Instant.parse(cursor.substring(0, sep)),
-                UUID.fromString(cursor.substring(sep + 1)));
+        try {
+            return constructor.apply(
+                    Instant.parse(cursor.substring(0, sep)),
+                    UUID.fromString(cursor.substring(sep + 1)));
+        } catch (DateTimeParseException | IllegalArgumentException ex) {
+            throw new IllegalArgumentException("malformed cursor", ex);
+        }
     }
 
     static @Nullable String encodeArchiveCursor(@Nullable ArchiveCursor cursor) {

@@ -30,6 +30,9 @@ asynchronously with atomicity guarantees relative to business transactions.
 - Retries with exponential backoff, jitter, attempt limits.
 - Heartbeat / lease mechanics for detecting crashed workers.
 - Per-event-type resource isolation.
+- Optional [embedded admin UI](modules/event-outboxer-admin-ui.md) for
+  diagnostics, re-enable, replay and cleanup in one application. A
+  separate opt-in adds [relay search and republishing](STREAM_RELAY_ADMIN.md).
 
 **Out of scope**:
 - Cross-service messaging (use a broker instead: Kafka, RabbitMQ). The
@@ -39,7 +42,6 @@ asynchronously with atomicity guarantees relative to business transactions.
 - Exactly-once (fundamentally impossible in distributed systems; our
   contract is at-least-once + handler idempotency).
 - Our own message broker.
-- Dashboard (considered post-MVP; for now — REST API + Micrometer metrics).
 - Hot-reload of configuration (restarting the pod in Kubernetes solves this).
 
 ---
@@ -78,7 +80,7 @@ asynchronously with atomicity guarantees relative to business transactions.
 
 ## Module layout
 
-The library consists of 21 Maven modules:
+The library has 22 published modules in addition to the relocation stub.
 
 ```
 event-outboxer (parent pom)
@@ -101,6 +103,7 @@ event-outboxer (parent pom)
 ├── event-outboxer-relay-spring-cloud-stream  Spring Cloud Stream relay: facade + built-in handler (ADR-0032)
 ├── event-outboxer-admin-actuator           Actuator endpoint over OutboxAdmin
 ├── event-outboxer-admin-rest               REST controller over OutboxAdmin
+├── event-outboxer-admin-ui                 Spring MVC console over shared admin operations
 ├── event-outboxer-testkit                  Test utilities (SettableClock, ManualEngine)
 └── event-outboxer-spring-boot-starter      Autoconfiguration + SmartLifecycle
 ```
@@ -120,8 +123,10 @@ event-outboxer (parent pom)
 
       tracing-otel, tracing-micrometer (depend on api + spi — implement OutboxTracer, ADR-0023)
 
-      relay-spring-cloud-stream (depends on api + serializer-jackson + spring-cloud-stream —
-                                 ships a StreamOutboxPublisher facade and a built-in EventHandler)
+      relay-spring-cloud-stream (api + spi + serializer-jackson + spring-cloud-stream)
+
+      admin-ui → admin-rest → api + spi
+      admin-actuator → api + spi
 
       testkit (depends on api, spi, core, storage-inmemory)
 ```
@@ -146,6 +151,9 @@ Packages mirror the modules 1-to-1 under `io.github.bams22.outboxer.*`:
 | `-tracing-otel` | `io.github.bams22.outboxer.tracing.otel.*` |
 | `-tracing-micrometer` | `io.github.bams22.outboxer.tracing.micrometer.*` |
 | `-relay-spring-cloud-stream` | `io.github.bams22.outboxer.relay.stream.*` |
+| `-admin-actuator` | `io.github.bams22.outboxer.admin.actuator.*` |
+| `-admin-rest` | `io.github.bams22.outboxer.admin.rest.*` |
+| `-admin-ui` | `io.github.bams22.outboxer.admin.ui.*` |
 | `-testkit` | `io.github.bams22.outboxer.testkit.*` |
 | `-spring-boot-starter` | `io.github.bams22.outboxer.spring.*` |
 
@@ -373,6 +381,12 @@ next event on that pool thread. See the ADR-0014 amendment.
 ```
 
 Three active statuses: **PENDING / PROCESSING / DISABLED**.
+
+Entering `DISABLED` records `disabled_at` and preserves `run_at`.
+Re-enabling clears `disabled_at` and resets the retry budget. The
+optional [retention task](CONFIGURATION.md#event-outboxerretention)
+uses the latest transition into `DISABLED` to determine when each
+event type becomes eligible for deletion.
 
 Successfully processed events are **DELETEd**. The optional archive is a
 separate `event_outboxer.event_archive` table (see
@@ -831,6 +845,28 @@ must select the correct manager and verify atomic commit/rollback in integration
 Relay success means an AcknowledgedStreamSender returned after broker confirmation. See the
 [relay delivery contract and migration](modules/event-outboxer-relay-spring-cloud-stream.md#delivery-guarantees-and-migration).
 
+For [relay administration](adr/0040-stream-relay-admin.md), the HTTP
+modules call the optional `RelayAdmin` SPI. The relay decodes stored
+envelopes and builds copies. PostgreSQL supplies `RelayStore` and the
+starter supplies `RelayTransaction` on the selected outbox data source.
+Receipt storage and the regular relay publisher commit together. Broker
+delivery uses the normal worker path after commit.
+
+[Bulk relay jobs](adr/0041-rate-limited-relay-jobs.md) add the optional
+`RelayJobs` SPI. The relay scheduler scans archived originals into a
+durable selection. After an operator confirms the count and rate,
+`RelayJobStore.Transaction` commits each small batch of copies and
+its item mappings on the same outbox data source. PostgreSQL locks one
+job row per pass. Workers can share the workload across replicas.
+
+The dedicated `outboxer-stream-relay-bulk` handler shares the relay's
+key lock and sender. The engine consults `DispatchGate` after locking
+and before dispatch, including retries. The PostgreSQL store grants
+permits using the database clock. A deferred claim returns to Pending
+without consuming an attempt. Broker I/O happens outside the permit
+transaction. The handler records the acknowledgement separately before
+finalization so a reclaim can complete a confirmed copy without
+sending it again.
 
 ### Callback lifetime
 

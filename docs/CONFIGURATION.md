@@ -1,9 +1,8 @@
 # Configuration
 
-Full reference for `application.yml` used by
-`event-outboxer-spring-boot-starter`. Every property below is bound by
-`OutboxProperties` (prefix `event-outboxer`); defaults shown are the
-values the starter actually applies.
+Full `application.yml` reference for `event-outboxer-spring-boot-starter`
+and its optional modules. The starter binds `OutboxProperties` under
+`event-outboxer`. The admin and relay modules bind their own settings.
 
 ## Contents
 
@@ -183,13 +182,21 @@ event-outboxer:
 
   retention:
     archive-older-than: null         # e.g. 30d; null (default) = archive retention off
-    disabled-older-than: null        # e.g. 90d; null (default) = DISABLED retention off
-    batch-size: 1000                 # rows per DELETE; a pass loops until a short batch
+    disabled-older-than: null        # fallback for types without an override
+    disabled-older-than-per-type: {} # exact event type → duration or "off"
+    batch-size: 1000                 # rows per DELETE, up to 16 batches per table per pass
     interval: 1h                     # delay between retention passes
 
   relay:
     stream:                          # requires the event-outboxer-relay-spring-cloud-stream module
       enabled: true                  # kill switch; active when StreamBridge is on the classpath
+      acknowledged-bindings: []      # list each synchronous Kafka output when using the built-in sender
+      admin:
+        enabled: false               # search and republish via authenticated admin APIs
+      bulk:
+        enabled: false               # run bulk jobs or expose controls with admin.enabled
+        default-rate: 50             # attempts per second per binding
+        max-rate: 500                # largest operator-selected rate
       message-key-header: kafka_messageKey  # outgoing key header (UTF-8 bytes); empty = no key header
       serialize-per-key: false        # serialize sends sharing (binding, key) via the entity locker
       default-content-type: application/json  # contentType for pre-encoded payloads
@@ -200,6 +207,17 @@ event-outboxer:
       base-path: /outbox-admin
       required-authority: OUTBOX_ADMIN
       enforce-authority: true        # fail startup if @PreAuthorize would be silently ignored
+    ui:                              # requires event-outboxer-admin-ui
+      enabled: false
+      base-path: /outbox-ui
+      auth:
+        # mode: BASIC                # required when enabled, BASIC or APPLICATION_TOKEN
+        # basic:                     # required for BASIC
+        #   username: ${OUTBOX_ADMIN_USERNAME}
+        #   password: ${OUTBOX_ADMIN_PASSWORD}
+        token:                       # used only with APPLICATION_TOKEN
+          header-name: Authorization
+          prefix: Bearer             # empty string sends only the token
 ```
 
 ---
@@ -303,7 +321,8 @@ Storage adapter settings.
   `event_outboxer.v1_events`).
 - `archive-enabled` — enables archiving of successful events (ADR-0008).
   The archive table itself is always created by the starter-managed
-  migrations; the flag only governs runtime behaviour.
+  migrations. With this flag off, [Stream Relay](STREAM_RELAY_ADMIN.md)
+  still reads previously archived messages.
 - `metrics-cache-ttl` — TTL applied by the default in-memory cache and
   (when `event-outboxer.cache.type=redis`) as the PX expire on the Redis key.
   Ignored when `event-outboxer.cache.type=noop` or a custom
@@ -987,14 +1006,57 @@ Spring Boot Actuator integration.
 
 ### `event-outboxer.retention.*`
 
-Optional cleanup of the archive table and of accumulated `DISABLED`
-events (ADR-0019), executed by a maintenance task on the engine's
-scheduler. **Both thresholds default to off** — deleting data is never
-a surprise default; enable with one line, e.g.
-`retention.archive-older-than: 30d`. `disabled-older-than` ages by
-`created_at` (the schema does not record the moment of disabling).
-Requires the storage adapter's `OutboxAdmin` (wired automatically by
-the starter).
+**Automatic cleanup is off by default.** Choose how long operators have
+to investigate and re-enable a failed event. Cleanup permanently deletes
+expired `DISABLED` rows without archiving them.
+
+```yaml
+event-outboxer:
+  retention:
+    disabled-older-than: 30d
+    disabled-older-than-per-type:
+      SEND_EMAIL: 7d
+      UPDATE_CACHE: 12h
+      CREATE_PAYMENT: 180d
+      ORDER_CREATED: "off"
+```
+
+- Each override replaces the fallback. In this example, `CREATE_PAYMENT`
+  gets 180 days and `ORDER_CREATED` stays until an operator intervenes.
+  Remove `disabled-older-than` to clean up only types with a duration
+  in the map.
+- Use exact, case-sensitive event type names, including types without
+  a registered handler. Quote and bracket special keys, for example
+  `"[billing.invoice-paid]"`. Supply a positive duration with a unit
+  or the quoted string `"off"` for each override.
+- To read a value from the environment, keep the exact key in YAML,
+  for example `ORDER_CREATED: "${ORDER_RETENTION:off}"`. You can also
+  supply the map in `SPRING_APPLICATION_JSON`. Spring normalizes direct
+  environment keys, turning `ORDER_CREATED` into `order.created` and
+  leaving `ORDER_CREATED` exposed to the fallback. The starter rejects
+  direct per-type environment variables at startup.
+- A row becomes eligible **after** the full duration since it entered
+  `DISABLED` (`disabled_at`). Re-enabling clears the timestamp. A later
+  failure that disables the event starts a new window. Manual bulk
+  re-enable and purge still filter on `created_at` and ignore these
+  settings, including `"off"`.
+- `archive-older-than` independently deletes archive rows by `archived_at`.
+  It defaults to off.
+
+The engine runs a pass every `interval` (default `1h`). Each pass stops
+after a short batch or 16 batches of up to `batch-size` rows (default
+1,000) **per table**. All disabled types share one budget. Locked rows
+and [bulk copies awaiting a recorded outcome](STREAM_RELAY_ADMIN.md#read-the-result)
+can remain past their deadline.
+
+The engine reads these settings at startup. Keep them consistent across
+replicas, including publish-only instances. Before extending a window
+or exempting a type, stop or restart all processes that still apply
+the shorter window. Before upgrading from 0.10.0, follow the
+[disabled retention rollout](STORAGE.md#disabled-retention-rollout).
+Custom storage adapters need an `OutboxAdmin` that implements
+[`DisabledRetention`](modules/event-outboxer-spi.md) for automatic
+`DISABLED` cleanup. The starter wires this for PostgreSQL.
 
 ### `event-outboxer.relay.stream.*`
 
@@ -1007,6 +1069,39 @@ under the reserved event type `outboxer-stream-relay`.
 - `enabled` — kill switch for the whole relay (facade, handler,
   encoder). **Default: `true`** — presence of the module is the
   opt-in.
+
+- `acknowledged-bindings` — exact Kafka output names allowed by the
+  built-in sender. The default list is empty. The sender requires at
+  least one explicitly configured synchronous output and checks the
+  same list before republishing. Other binders require a custom
+  `AcknowledgedStreamSender`. See the [sender configuration](modules/event-outboxer-relay-spring-cloud-stream.md#delivery-guarantees-and-migration).
+
+- `admin.enabled` — **default `false`**. Enable [relay search and
+  republishing](STREAM_RELAY_ADMIN.md) with the relay publisher, handler
+  and PostgreSQL [core and archive migrations](STORAGE.md#relay-administration-rollout).
+  Enable the admin UI or secured REST separately. The authenticated
+  overview reports `relayEnabled`. Archiving new events is a separate
+  choice under `event-outboxer.storage.archive-enabled`.
+
+- `bulk.enabled` defaults to `false`. Enable [bulk jobs](STREAM_RELAY_ADMIN.md#bulk-jobs)
+  on each participating worker and API instance. Workers register the
+  reserved `outboxer-stream-relay-bulk` handler and run preparation,
+  enqueue and cleanup tasks. A `publish-only` instance can expose the
+  controls but runs no worker tasks. The API also requires `admin.enabled`
+  and an authenticated admin surface.
+
+- `bulk.default-rate` defaults to `50` attempts per second. It sets the
+  initial speed for newly prepared jobs. Operators confirm the rate at
+  start and can change it while running or paused.
+
+- `bulk.max-rate` defaults to `500` attempts per second. Both rates are
+  integers with `1 <= default-rate <= max-rate`. Keep settings consistent
+  across replicas. After a restart a lower ceiling applies to new permits
+  immediately. Workers reduce the stored rate of running and cancelling jobs
+  on their next poll. Raising the ceiling keeps the current rate.
+  If a paused job exceeds the new ceiling, lower its rate before resuming.
+  The limit covers bulk sends and retries for one binding across this
+  outbox. Worker capacity, the sender and batching can reduce throughput.
 
 - `message-key-header` — name of the outgoing message header carrying
   the message key, written as UTF-8 bytes. **Default:
@@ -1040,41 +1135,21 @@ event-outboxer:
           max-attempts: 12
   serializer:
     write-format-per-type:
-      outboxer-stream-relay: jackson-json   # only if the global write
-                                            # format is not jackson-json
+      outboxer-stream-relay: jackson-json
+      outboxer-stream-relay-bulk: jackson-json  # when using bulk jobs
 ```
 
-The `write-format-per-type` line is required for deployments whose
-global write format is not `jackson-json` — the relay envelope is a
-POJO record and requires the Jackson serializer (shipped as a
-dependency of the module).
+If the global write format differs from `jackson-json`, set
+`write-format-per-type` for each relay type in use. The relay envelope
+is a Java record and requires the Jackson serializer included with the
+module.
 
-**Delivery is only as durable as the binder's producer
-acknowledgement.** The handler treats `StreamBridge.send(...) == true`
-as success and the engine then finalizes the event, deleting the
-outbox row. With the Kafka binder's default `sync: false` the producer
-returns as soon as the record is buffered, *before* the broker
-acknowledges it — a crash or a producer-side error at that point loses
-the message with no outbox row left to retry from. To get the
-at-least-once guarantee the outbox exists for, make the send
-synchronous per binding:
-
-```yaml
-spring:
-  cloud:
-    stream:
-      kafka:
-        bindings:
-          orders-out:
-            producer:
-              sync: true             # block until the broker acks
-```
-
-Other binders have their own mechanism for turning a fire-and-forget
-send into an acknowledged one (RabbitMQ: publisher confirms) — check
-your binder's reference. Without it the relay degrades to at-most-once
-between the outbox and the broker, which defeats the point of the
-outbox.
+The handler waits for broker acknowledgement through
+`AcknowledgedStreamSender`. The built-in sender checks the Kafka binder,
+`producer.sync=true` and binding-level `producer.configuration.acks` at
+startup. A custom sender must wait for confirmation before reporting
+success. The [complete example](STREAM_RELAY_ADMIN.md#enable-the-feature)
+includes the producer and admin settings.
 
 ### `event-outboxer.admin.rest.*` and the admin modules
 
@@ -1082,9 +1157,8 @@ Operational surface over the `OutboxAdmin` SPI port (ADR-0019): list
 events by status with keyset pagination, look events up in the
 archive, re-enable `DISABLED` events (single or bulk, with a fresh
 attempts budget), purge old rows, and replay archived events back into
-the hot table for re-execution (single or bulk, ADR-0033). Two
-interchangeable surfaces, each activated by adding its module next to
-the starter:
+the hot table for re-execution (single or bulk, ADR-0033). Choose the
+module for the port and security model you use.
 
 - **`event-outboxer-admin-actuator`** — Actuator endpoint
   `outboxadmin`. Not exposed by default; expose with
@@ -1095,13 +1169,44 @@ the starter:
   `base-path`. `enabled` defaults to `false`. Every operation requires
   the authority named by `required-authority` on the authenticated
   principal, enforced via `@PreAuthorize` + Spring **method
-  security**. Security posture:
-  - no Spring Security on the classpath → the API runs unprotected
-    (accepted for security-less apps);
-  - Spring Security present but `@EnableMethodSecurity` missing →
-    **startup fails** with an actionable message, because the
-    annotation would otherwise be silently ignored;
-    `enforce-authority: false` is the explicit opt-out.
+  security**. When the UI or relay administration is active, enabling
+  REST requires `enforce-authority=true`, a nonblank authority and
+  `@EnableMethodSecurity` protecting the controller. Startup fails if
+  any check is missing. For standalone REST without these features,
+  the API runs unprotected if Spring Security is absent. If Spring
+  Security is present without method security, startup fails unless
+  `enforce-authority: false` explicitly disables the check.
+
+The [REST module](modules/event-outboxer-admin-rest.md) also exposes queue
+totals, worker heartbeats, archive pages and archive-specific lookups.
+
+### `event-outboxer.admin.ui.*`
+
+The [admin UI](modules/event-outboxer-admin-ui.md) runs in Spring MVC on
+the application port. The table uses paths relative to
+`event-outboxer.admin.ui`.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Serve the console when the master switch is also on. |
+| `base-path` | `/outbox-ui` | Local path without a trailing slash. Keep UI and REST prefixes separate, including their subpaths. |
+| `auth.mode` | Required when enabled | Select `BASIC` or `APPLICATION_TOKEN`. No automatic fallback. |
+| `auth.basic.username` | Unset | Dedicated administrator for Basic. Must be nonblank and contain no colon. |
+| `auth.basic.password` | Unset | Required nonblank password for Basic. Supply it from a deployment secret. |
+| `auth.token.header-name` | `Authorization` | Request header consumed by the application's token filter. |
+| `auth.token.prefix` | `Bearer` | Scheme followed by one space. Set `""` for a raw token. |
+
+[Basic](modules/event-outboxer-admin-ui.md#basic) checks credentials on
+its own API under `<base-path>/api` and leaves the REST switch unchanged.
+[Application token](modules/event-outboxer-admin-ui.md#application-token)
+requires `event-outboxer.admin.rest.enabled=true`, `enforce-authority=true`
+and active method security. The operator enters only the token.
+The host authenticates the header, then the controller checks
+`event-outboxer.admin.rest.required-authority`.
+
+Both modes allow writes. Use HTTPS in production and follow the
+[deployment checks](modules/event-outboxer-admin-ui.md#deployment-checks)
+before exposing the routes.
 
 ### Testing without a database
 

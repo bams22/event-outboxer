@@ -10,6 +10,7 @@
 package io.github.bams22.outboxer.relay.stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -22,11 +23,22 @@ import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import io.github.bams22.outboxer.domain.WorkerId;
+import io.github.bams22.outboxer.serializer.jackson.JacksonEventSerializer;
+import io.github.bams22.outboxer.spi.EventSerializer;
+import io.github.bams22.outboxer.spi.RelayAdmin;
+import io.github.bams22.outboxer.spi.RelayJobStore;
+import io.github.bams22.outboxer.spi.RelayJobs;
+import io.github.bams22.outboxer.spi.RelayStore;
+import io.github.bams22.outboxer.spi.RelayTransaction;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -50,6 +62,30 @@ class StreamRelayAutoConfigurationTest {
     private ApplicationContextRunner withCollaborators() {
         return runner.withBean(StreamBridge.class, () -> streamBridge)
                 .withBean(OutboxEventPublisher.class, () -> mock(OutboxEventPublisher.class));
+    }
+
+    private ApplicationContextRunner withAdminCollaborators() {
+        RelayStore store = mock(RelayStore.class);
+        when(store.once(any(), any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                invocation.<Supplier<List<RelayAdmin.Copy>>>getArgument(2).get());
+        return withCollaborators()
+                .withBean(
+                        EventSerializer.class, () -> new JacksonEventSerializer(new ObjectMapper()))
+                .withBean(RelayStore.class, () -> store)
+                .withBean(RelayTransaction.class, () -> action -> action.get());
+    }
+
+    private static RelayAdmin.Filter archivedBinding(String binding) {
+        return new RelayAdmin.Filter(
+                RelayAdmin.Source.ARCHIVED,
+                binding,
+                Instant.parse("2026-12-15T10:00:00Z"),
+                Instant.parse("2026-12-15T11:00:00Z"),
+                null,
+                null,
+                false);
     }
 
     private record Payload(String orderId) {}
@@ -158,6 +194,151 @@ class StreamRelayAutoConfigurationTest {
                             assertThat(ctx).hasSingleBean(StreamPayloadEncoder.class);
                             assertThat(ctx).hasSingleBean(StreamRelayEventHandler.class);
                             assertThat(ctx).hasSingleBean(StreamOutboxPublisher.class);
+                        });
+    }
+
+    @Test
+    void explicitlyEnabledAdminRequiresRelayStorageAndTransaction() {
+        withCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(ctx -> assertThat(ctx).hasFailed());
+    }
+
+    @Test
+    void adminDoesNotAssumeACustomPublisherParticipatesInTheTransaction() {
+        withAdminCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .withBean(StreamOutboxPublisher.class, () -> mock(StreamOutboxPublisher.class))
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure())
+                                    .hasStackTraceContaining("StreamOutboxPublisher");
+                        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"outboxer_eventId", "outboxer_originalEventId"})
+    void adminRejectsAKeyHeaderShadowingCopyMetadata(String header) {
+        withAdminCollaborators()
+                .withPropertyValues(
+                        "event-outboxer.relay.stream.admin.enabled=true",
+                        "event-outboxer.relay.stream.message-key-header=" + header)
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure())
+                                    .hasStackTraceContaining("message-key-header");
+                        });
+    }
+
+    @Test
+    void bulkIsOptInAndRequiresTheJobStore() {
+        withAdminCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(RelayJobs.class));
+        withAdminCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.bulk.enabled=true")
+                .run(ctx -> assertThat(ctx).hasFailed());
+    }
+
+    @Test
+    void bulkAdminUsesConfiguredRatesAndRejectsDisallowedBindings() {
+        var storage = mock(RelayJobStore.class);
+        var tx =
+                new RelayJobStore.Transaction() {
+                    public <T> T execute(Supplier<T> action) {
+                        return action.get();
+                    }
+                };
+        var enabled =
+                withAdminCollaborators()
+                        .withPropertyValues(
+                                "event-outboxer.relay.stream.admin.enabled=true",
+                                "event-outboxer.relay.stream.bulk.enabled=true",
+                                "event-outboxer.publish-only=true")
+                        .withBean(RelayJobStore.class, () -> storage)
+                        .withBean(RelayJobStore.Transaction.class, () -> tx);
+        enabled.run(
+                ctx -> {
+                    assertThat(ctx).hasSingleBean(RelayJobs.class);
+                    var jobs = ctx.getBean(RelayJobs.class);
+                    assertThat(jobs.defaultRate()).isEqualTo(50);
+                    assertThat(jobs.maxRate()).isEqualTo(500);
+                    var removed = archivedBinding("other");
+                    var unknownId = UUID.randomUUID();
+                    when(storage.job(unknownId)).thenThrow(new java.util.NoSuchElementException());
+                    assertThatThrownBy(() -> jobs.prepare(removed, unknownId))
+                            .isInstanceOf(RelayAdmin.Conflict.class);
+                    var priorId = UUID.randomUUID();
+                    var prior = mock(RelayJobs.Job.class);
+                    when(prior.filter()).thenReturn(removed);
+                    when(storage.job(priorId)).thenReturn(prior);
+                    assertThat(jobs.prepare(removed, priorId)).isSameAs(prior);
+                    assertThatThrownBy(() -> jobs.prepare(archivedBinding("other-v2"), priorId))
+                            .isInstanceOf(RelayAdmin.Conflict.class);
+                    assertThatThrownBy(
+                                    () ->
+                                            jobs.command(
+                                                    UUID.randomUUID(),
+                                                    1,
+                                                    RelayJobs.Action.START,
+                                                    501))
+                            .isInstanceOf(IllegalArgumentException.class);
+                });
+        enabled.withPropertyValues(
+                        "event-outboxer.relay.stream.bulk.default-rate=5",
+                        "event-outboxer.relay.stream.bulk.max-rate=10")
+                .run(
+                        ctx -> {
+                            var jobs = ctx.getBean(RelayJobs.class);
+                            assertThat(jobs.defaultRate()).isEqualTo(5);
+                            assertThat(jobs.maxRate()).isEqualTo(10);
+                        });
+        enabled.withPropertyValues("event-outboxer.relay.stream.bulk.max-rate=49")
+                .run(ctx -> assertThat(ctx).hasFailed());
+    }
+
+    @Test
+    void adminDoesNotStartWithoutOptIn() {
+        withAdminCollaborators().run(ctx -> assertThat(ctx).doesNotHaveBean(RelayAdmin.class));
+    }
+
+    @Test
+    void adminUsesTheBuiltInSendersBindingPolicy() {
+        withAdminCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(
+                        ctx -> {
+                            RelayAdmin admin = ctx.getBean(RelayAdmin.class);
+                            assertThat(admin.search(archivedBinding("b"), 50, null).route())
+                                    .isEqualTo(RelayAdmin.Route.ALLOWED);
+                            assertThat(admin.search(archivedBinding("other"), 50, null).route())
+                                    .isEqualTo(RelayAdmin.Route.DISALLOWED);
+                            assertThatThrownBy(
+                                            () ->
+                                                    admin.republish(
+                                                            archivedBinding("other"),
+                                                            List.of(
+                                                                    new RelayAdmin.Selection(
+                                                                            UUID.randomUUID(),
+                                                                            Instant.parse(
+                                                                                    "2026-12-15T10:30:00Z"))),
+                                                            UUID.randomUUID()))
+                                    .isInstanceOf(RelayAdmin.Conflict.class);
+                        });
+    }
+
+    @Test
+    void customSenderPolicyIsUnverifiedEvenWhenAnAllowlistIsConfigured() {
+        withAdminCollaborators()
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .withBean(AcknowledgedStreamSender.class, () -> (binding, message) -> true)
+                .run(
+                        ctx -> {
+                            RelayAdmin admin = ctx.getBean(RelayAdmin.class);
+                            assertThat(admin.search(archivedBinding("b"), 50, null).route())
+                                    .isEqualTo(RelayAdmin.Route.UNVERIFIED);
                         });
     }
 

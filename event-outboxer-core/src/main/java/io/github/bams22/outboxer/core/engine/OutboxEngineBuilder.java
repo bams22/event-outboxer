@@ -458,7 +458,8 @@ public final class OutboxEngineBuilder {
     }
 
     /**
-     * Retention thresholds (ADR-0019). Default: fully disabled.
+     * Opt-in retention windows (ADR-0019). Disabled-event cleanup requires an
+     * {@link #admin(OutboxAdmin) admin} implementing {@link io.github.bams22.outboxer.spi.DisabledRetention}.
      */
     public OutboxEngineBuilder retention(RetentionConfig config) {
         this.retentionConfig = Objects.requireNonNull(config);
@@ -488,6 +489,13 @@ public final class OutboxEngineBuilder {
         EventSerializerRegistry serializerRegistry = EventSerializerRegistry.of(allSerializers);
 
         OutboxListenerRegistry listener = resolveListenerRegistry();
+        if (retentionConfig.disabledEnabled()) {
+            require(admin, "admin for automatic DISABLED retention");
+        }
+        RetentionTask retention =
+                admin != null && retentionConfig.enabled()
+                        ? new RetentionTask(admin, listener, clock, retentionConfig)
+                        : null;
 
         FailureHandler<?> defaults =
                 defaultFailureHandler != null ? defaultFailureHandler : FailureHandlers.defaults();
@@ -616,10 +624,6 @@ public final class OutboxEngineBuilder {
                                 e.markCrashed(reason, cause);
                             }
                         });
-        RetentionTask retention =
-                admin != null && retentionConfig.enabled()
-                        ? new RetentionTask(admin, listener, clock, retentionConfig)
-                        : null;
         Duration staleClaimThreshold =
                 resolveStaleClaimThreshold(maintenanceConfig, executorConfigs.values());
         StaleClaimSweeperTask staleClaimSweeper = null;

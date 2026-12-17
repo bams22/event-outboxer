@@ -47,8 +47,8 @@ third-party adapter implement operations the engine never calls.
   operator re-enabling after a fix expects a fresh retry budget),
   `version++`, `run_at = now()`. Refuses non-`DISABLED` rows.
 - `reenableAll(eventType, createdBefore?, limit)`.
-- `purgeDisabled(eventType?, olderThan, limit)` — age approximated by
-  `created_at`; the schema does not record the moment of disabling.
+- `purgeDisabled(eventType?, olderThan, limit)` — manual cleanup of
+  `DISABLED` rows created before `olderThan`.
 - `purgeArchive(archivedBefore, limit)`.
 
 Implemented by `InMemoryOutboxAdmin` (no archive → empty/no-op) and
@@ -89,13 +89,11 @@ and the surface modules are banned from depending on core.
 
 ### 3. Shipped retention, off by default
 
-`RetentionTask` runs on the existing `MaintenanceScheduler`, looping
-in `batch-size`-bounded DELETEs until a batch comes back short.
-Configured via `event-outboxer.retention.*`
-(`archive-older-than`, `disabled-older-than`, `batch-size: 1000`,
-`interval: 1h`); both thresholds default to null = off — deleting data
-is never a surprise default, but enabling it is one YAML line instead
-of a bespoke user-written job.
+`RetentionTask` runs on the existing `MaintenanceScheduler`. A pass
+stops on a short batch or after 16 batches per table. All disabled
+event types share that budget. Defaults are 1,000 rows per batch and
+one hour between passes. Both archive and disabled cleanup require an
+explicit [retention policy](../CONFIGURATION.md#event-outboxerretention).
 
 ## Consequences
 
@@ -164,8 +162,8 @@ of a bespoke user-written job.
   together with the split of `OutboxListener` (30 callbacks on one
   interface, ADR-0013 §Negative consequences) and add the whole
   mutation set at once.
-- Deferred without a plan: a WebFlux variant of the REST module, any
-  dashboard/UI.
+- A WebFlux variant remains deferred. The Spring MVC console is covered
+  by [ADR-0039](0039-embedded-admin-ui.md).
 
 ## Related decisions
 
@@ -173,10 +171,49 @@ of a bespoke user-written job.
   model; amended by this ADR (retention + `findInArchive` now exist).
 - [ADR-0010](0010-storage-agnostic-core-via-spi.md) — port design;
   `OutboxAdmin` keeps `EventStore` from becoming a god-interface.
-- [ADR-0016](0016-maven-module-structure.md) — module layout (15 when
-  this ADR was written; 21 published modules today).
+- [ADR-0016](0016-maven-module-structure.md) — module layout.
 
 ## Amendment — 0.11
+
+### Recovery window for disabled events
+
+Backlog and long-running attempts can put both `created_at` and `run_at`
+days before the final failure. Operators need the full recovery window
+after that failure. Record `disabled_at` on entry into `DISABLED`, clear
+it on re-enable and start again on a later disable. Expose `disabledAt`
+on the active `Event` projection. [V015 and V016](../STORAGE.md#disabled-retention-rollout)
+give existing disabled rows a window from migration time, cover older
+writers with a trigger and index the timestamp globally and by type.
+
+Automatic cleanup applies `disabled-older-than` to `disabled_at`.
+`disabled-older-than-per-type` replaces this fallback for an exact
+event type, including an explicit exemption (`"off"`). Without a fallback,
+unlisted types stay in place. These rules also cover types whose
+handlers have been removed.
+
+The engine computes one `DisabledRetentionPolicy` per pass using the
+clock that records the transition. PostgreSQL supplies its database
+time so application clock skew cannot shorten the window. The admin
+adapter implements a separate `DisabledRetention` SPI for bounded
+deletion of rows strictly older than their effective cutoff. Enabling
+this policy requires that capability at startup. Existing callers of
+`OutboxAdmin.purgeDisabled` retain their creation-time filter. Archive
+cleanup continues to use `archived_at` independently.
+
+### Administrative access and bulk operations
+
+The third admin module, `event-outboxer-admin-ui`, shares operations
+with REST under the authentication rules of
+[ADR-0039](0039-embedded-admin-ui.md). REST adds overview, workers,
+paginated archive listing and archive-only lookup. Actuator keeps its
+own endpoints and exposure settings.
+
+[ADR-0040](0040-stream-relay-admin.md) adds optional relay search and
+republishing to the protected Basic API and REST controller. Enabling
+REST with a `RelayAdmin` bean always requires enforced method security.
+[ADR-0041](0041-rate-limited-relay-jobs.md) adds bulk jobs on the same
+admin surfaces. Their seven-day retention starts after a job finishes
+and is independent of archive and disabled-event retention.
 
 Admin clients can request `pending-types` on either existing read
 surface. The report uses a single metrics snapshot and the engine's

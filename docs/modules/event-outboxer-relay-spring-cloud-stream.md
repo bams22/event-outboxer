@@ -11,7 +11,7 @@ payload) in the outbox inside your transaction, and a built-in
 |---|---|
 | Coordinates | `io.github.bams22:event-outboxer-relay-spring-cloud-stream` |
 | Java package | `io.github.bams22.outboxer.relay.stream` |
-| Depends on | [`event-outboxer-api`](event-outboxer-api.md), [`event-outboxer-serializer-jackson`](event-outboxer-serializer-jackson.md), `spring-cloud-stream` (you add the binder) |
+| Depends on | [`event-outboxer-api`](event-outboxer-api.md), [`event-outboxer-spi`](event-outboxer-spi.md), [`event-outboxer-serializer-jackson`](event-outboxer-serializer-jackson.md), `spring-cloud-stream` (you add the binder) |
 | Enable with | module on the classpath + `StreamBridge` present — requires acknowledged delivery configuration; `event-outboxer.relay.stream.enabled=false` to opt out |
 
 ## Why it exists
@@ -61,9 +61,9 @@ routes through the regular FailureHandler chain — delivery is
 at-least-once ([ADR-0015](../adr/0015-at-least-once-semantics.md)),
 consumers must deduplicate.
 
-All bindings share the one relay event type (one worker pool, one
-poller); retry policy and pool sizing are tuned via the regular
-per-type mechanism:
+Normal publications across all bindings share one relay event type,
+worker pool and poller. Use per-type settings to tune retry policy and
+pool size.
 
 ```yaml
 event-outboxer:
@@ -137,6 +137,29 @@ binding using a SHA-256 digest of a length-prefixed tuple. Identical user keys o
 outputs cannot coalesce. During a rolling upgrade old unscoped keys and new scoped keys may
 produce additional runs, which remain covered by the at-least-once contract.
 
+## Search and republish
+
+With PostgreSQL and the admin UI or secured REST controller, opt in with
+`event-outboxer.relay.stream.admin.enabled=true`. The [operator guide](../STREAM_RELAY_ADMIN.md)
+covers setup, exact field matching, request retries and the difference
+between Replay and Republish.
+
+Republish preserves the stored wire body and logical binding. Check the
+current routing before confirming. The copy gets a new `outboxer_eventId`
+and carries its immediate source in `outboxer_originalEventId`. A custom
+`AcknowledgedStreamSender` controls routing, so its preview reports
+`UNVERIFIED`. A custom `StreamOutboxPublisher` must keep `publishAll`
+in the outbox transaction and return the new IDs in input order.
+
+For [bulk jobs](../STREAM_RELAY_ADMIN.md#bulk-jobs), enable
+`event-outboxer.relay.stream.bulk.enabled` on the admin API and on
+at least one worker. The built-in scheduler requires the default relay
+publisher and the PostgreSQL job and transaction ports. A dedicated
+`outboxer-stream-relay-bulk` handler sends the same envelope through
+the same binding under the same business-key lock. Tune its poller,
+worker pool and retry policy independently. The rate covers retries
+and new attempts across all bulk workers for the binding.
+
 ## When to use it
 
 Any Spring Boot service that publishes domain events to Kafka /
@@ -154,7 +177,9 @@ With tracing enabled, the relay defaults to a linked root per send attempt.
 Set `event-outboxer.event-types.overrides.outboxer-stream-relay.tracing.propagation`
 to `child` to continue the producer trace or `auto` to use the scheduled
 delay. An explicit application-wide mode also overrides the built-in
-default. All bindings share this [policy](../CONFIGURATION.md#per-event-tracing).
+default. All bindings share the [policy](../CONFIGURATION.md#per-event-tracing)
+for their event type. Set overrides for `outboxer-stream-relay-bulk`
+separately when using bulk jobs.
 
 ```xml
 <dependency>
@@ -169,6 +194,13 @@ event-outboxer:
   relay:
     stream:
       enabled: true                        # default — presence of the module is the opt-in
+      acknowledged-bindings: [orders-out] # configure the Kafka producer as shown above
+      admin:
+        enabled: false                    # separate opt-in for search and republishing
+      bulk:
+        enabled: false                    # workers and API
+        default-rate: 50
+        max-rate: 500
       message-key-header: kafka_messageKey # empty = no key header (use partitionKeyExpression)
       serialize-per-key: false              # true = serialize per (binding, key); needs lock.type
       default-content-type: application/json
@@ -188,6 +220,7 @@ event-outboxer:
   serializer:
     write-format-per-type:
       outboxer-stream-relay: jackson-json
+      outboxer-stream-relay-bulk: jackson-json  # when using bulk jobs
 ```
 
 ### Without Spring
@@ -210,6 +243,8 @@ StreamOutboxPublisher relay = DefaultStreamOutboxPublisher.builder()
 
 ## Related
 
-- [ADR-0032](../adr/0032-spring-cloud-stream-relay-module.md) — envelope schema contract, single event type, key header and per-key locking.
+- [ADR-0032](../adr/0032-spring-cloud-stream-relay-module.md) — envelope schema contract, key header and per-key locking.
+- [ADR-0040](../adr/0040-stream-relay-admin.md) — binding search and manual republishing.
+- [ADR-0041](../adr/0041-rate-limited-relay-jobs.md) — rate limits and delivery outcomes for bulk copies.
 - [ADR-0001](../adr/0001-local-embedded-outbox-scope.md) — scope: this is a packaged handler, not a cross-service bridge.
 - [CONFIGURATION.md §`event-outboxer.relay.stream.*`](../CONFIGURATION.md#event-outboxerrelaystream) — property reference.

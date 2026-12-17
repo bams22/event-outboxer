@@ -9,33 +9,59 @@
  */
 package io.github.bams22.outboxer.core.config;
 
+import io.github.bams22.outboxer.domain.EventType;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 import lombok.Builder;
+import lombok.Singular;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Configuration of the optional retention task (ADR-0019). Both age thresholds default to {@code
- * null} = retention disabled: deleting data is never a surprise default. Enabling either threshold
- * activates the task on the maintenance scheduler.
+ * Opt-in retention policy (ADR-0019). A positive archive, default disabled or per-type
+ * retention window activates the task on the maintenance scheduler.
  *
- * @param archiveOlderThan delete archive rows older than this; {@code null} disables archive
- *     retention
- * @param disabledOlderThan delete {@code DISABLED} events created earlier than this ago; {@code
- *     null} disables. Age is approximated by {@code created_at} — the schema does not record the
- *     moment of disabling
- * @param batchSize rows deleted per statement; a pass loops until a batch comes back short
+ * @param archiveOlderThan archive retention window, or null to leave archive rows alone
+ * @param disabledOlderThan time to keep unlisted event types after entering {@code DISABLED},
+ *     or null to keep them indefinitely
+ * @param batchSize maximum rows deleted per statement across all event types
  * @param interval delay between retention passes
+ * @param disabledOlderThanPerType exact type overrides measured from the latest disabling,
+ *     with {@link Duration#ZERO} exempting a type from automatic cleanup
  */
 @Builder
 public record RetentionConfig(
         @Nullable Duration archiveOlderThan,
         @Nullable Duration disabledOlderThan,
         int batchSize,
-        Duration interval) {
+        Duration interval,
+        @Singular("disabledOlderThanForType") Map<String, Duration> disabledOlderThanPerType) {
+
+    /**
+     * Configure global retention windows without any type overrides.
+     */
+    public RetentionConfig(
+            @Nullable Duration archiveOlderThan,
+            @Nullable Duration disabledOlderThan,
+            int batchSize,
+            Duration interval) {
+        this(archiveOlderThan, disabledOlderThan, batchSize, interval, Map.of());
+    }
 
     public RetentionConfig {
         Objects.requireNonNull(interval, "interval must not be null");
+        disabledOlderThanPerType = Map.copyOf(disabledOlderThanPerType);
+        disabledOlderThanPerType.forEach(
+                (type, age) -> {
+                    if (type.isBlank() || type.length() > EventType.MAX_NAME_LENGTH) {
+                        throw new IllegalArgumentException(
+                                "Invalid disabledOlderThanPerType event type '" + type + "'");
+                    }
+                    if (age.isNegative()) {
+                        throw new IllegalArgumentException(
+                                "disabledOlderThanPerType[" + type + "] must be positive or zero");
+                    }
+                });
         if (batchSize <= 0) {
             throw new IllegalArgumentException("batchSize must be positive, got " + batchSize);
         }
@@ -54,12 +80,24 @@ public record RetentionConfig(
         }
     }
 
-    /** {@code true} when at least one retention dimension is switched on. */
+    /**
+     * Whether cleanup runs for either table.
+     */
     public boolean enabled() {
-        return archiveOlderThan != null || disabledOlderThan != null;
+        return archiveOlderThan != null || disabledEnabled();
     }
 
-    /** Retention fully off — the library default. */
+    /**
+     * Whether at least one disabled event type can expire.
+     */
+    public boolean disabledEnabled() {
+        return disabledOlderThan != null
+                || disabledOlderThanPerType.values().stream().anyMatch(Duration::isPositive);
+    }
+
+    /**
+     * Retention fully off by default.
+     */
     public static RetentionConfig disabled() {
         return RetentionConfig.builder()
                 .archiveOlderThan(null)

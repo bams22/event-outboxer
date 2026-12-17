@@ -131,4 +131,15 @@ public interface WorkerRegistry {
      * @throws WorkerRegistryException if the registry cannot be queried
      */
     List<WorkerInfo> findAll();
+
+    /**
+     * Return every registered worker with its latest diagnostic data. Registries that only
+     * expose registration information retain their workers and report unknown heartbeat and
+     * shutdown status.
+     *
+     * @throws WorkerRegistryException if the registry cannot be queried
+     */
+    default List<WorkerStatus> findAllStatus() {
+        return findAll().stream().map(info -> new WorkerStatus(info, null, null)).toList();
+    }
 }

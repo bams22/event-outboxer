@@ -22,6 +22,9 @@ public final class SchemaResolver {
     private final String eventsTable;
     private final String workersTable;
     private final String archiveTable;
+    private final String relayRequestsTable;
+    private final String relayJobsTable;
+    private final String relayJobItemsTable;
 
     public SchemaResolver(PostgresStorageProperties props) {
         Objects.requireNonNull(props, "props must not be null");
@@ -29,6 +32,9 @@ public final class SchemaResolver {
         this.eventsTable = props.schema() + "." + prefix + "events";
         this.workersTable = props.schema() + "." + prefix + "workers";
         this.archiveTable = props.schema() + "." + prefix + "event_archive";
+        this.relayRequestsTable = props.schema() + "." + prefix + "relay_requests";
+        this.relayJobsTable = props.schema() + "." + prefix + "relay_jobs";
+        this.relayJobItemsTable = props.schema() + "." + prefix + "relay_job_items";
     }
 
     public String events() {
@@ -41,5 +47,26 @@ public final class SchemaResolver {
 
     public String archive() {
         return archiveTable;
+    }
+
+    /**
+     * The request receipts used for idempotent relay republishing.
+     */
+    public String relayRequests() {
+        return relayRequestsTable;
+    }
+
+    /**
+     * Bulk relay operations and their per-binding permit counters.
+     */
+    public String relayJobs() {
+        return relayJobsTable;
+    }
+
+    /**
+     * The selected originals and their copy IDs.
+     */
+    public String relayJobItems() {
+        return relayJobItemsTable;
     }
 }

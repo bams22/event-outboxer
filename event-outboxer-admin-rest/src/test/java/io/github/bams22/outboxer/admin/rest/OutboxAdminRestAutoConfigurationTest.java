@@ -11,12 +11,18 @@ package io.github.bams22.outboxer.admin.rest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.bams22.outboxer.domain.WorkerId;
+import io.github.bams22.outboxer.domain.WorkerInfo;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.spi.OutboxDiagnostics;
+import io.github.bams22.outboxer.spi.WorkerRegistry;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryOutboxAdmin;
+import io.github.bams22.outboxer.storage.inmemory.InMemoryWorkerRegistry;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -31,11 +37,45 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
  */
 class OutboxAdminRestAutoConfigurationTest {
 
+    @Test
+    void relayCannotBeEnabledOnOpenRestEvenIfTheHostAllowsOtherOpenOperations() {
+        runner.withBean(
+                        io.github.bams22.outboxer.spi.RelayAdmin.class,
+                        () ->
+                                org.mockito.Mockito.mock(
+                                        io.github.bams22.outboxer.spi.RelayAdmin.class))
+                .withPropertyValues(
+                        "event-outboxer.admin.rest.enabled=true",
+                        "event-outboxer.admin.rest.enforce-authority=false")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure()).hasMessageContaining("relay");
+                        });
+    }
+
     private final WebApplicationContextRunner runner =
             new WebApplicationContextRunner()
                     .withConfiguration(
                             AutoConfigurations.of(OutboxAdminRestAutoConfiguration.class))
                     .withUserConfiguration(AdminBeans.class);
+
+    @Test
+    void bulkRelayJobsAloneRequireSecuredRest() {
+        runner.withBean(
+                        io.github.bams22.outboxer.spi.RelayJobs.class,
+                        () ->
+                                org.mockito.Mockito.mock(
+                                        io.github.bams22.outboxer.spi.RelayJobs.class))
+                .withPropertyValues(
+                        "event-outboxer.admin.rest.enabled=true",
+                        "event-outboxer.admin.rest.enforce-authority=false")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure()).hasMessageContaining("relay");
+                        });
+    }
 
     @Test
     void includesLocalPollerInformationWhenDiagnosticsAreAvailable() {
@@ -48,6 +88,55 @@ class OutboxAdminRestAutoConfigurationTest {
                         ctx ->
                                 assertThat(ctx.getBean(OutboxAdminController.class).pendingTypes())
                                         .containsEntry("types", types));
+    }
+
+    @Test
+    void includesHeartbeatAndGracefulStopWhenARegistryIsAvailable() {
+        var registry = new InMemoryWorkerRegistry();
+        var worker = new WorkerId("worker-a");
+        var started = Instant.parse("2026-03-01T10:00:00Z");
+        registry.register(
+                WorkerInfo.builder()
+                        .id(worker)
+                        .host("host-a")
+                        .startedAt(started)
+                        .pid(123)
+                        .metadata(Map.of())
+                        .build());
+        registry.heartbeat(worker, started.plusSeconds(5));
+
+        runner.withBean(WorkerRegistry.class, () -> registry)
+                .withPropertyValues(
+                        "event-outboxer.admin.rest.enabled=true",
+                        "event-outboxer.admin.rest.enforce-authority=false")
+                .run(
+                        ctx -> {
+                            var controller = ctx.getBean(OutboxAdminController.class);
+                            assertThat(controller.workers())
+                                    .isEqualTo(
+                                            new AdminDtos.WorkersResponse(
+                                                    List.of(
+                                                            new AdminDtos.WorkerResponse(
+                                                                    "worker-a",
+                                                                    "host-a",
+                                                                    123,
+                                                                    "2026-03-01T10:00:00Z",
+                                                                    "2026-03-01T10:00:05Z",
+                                                                    false)),
+                                                    true));
+
+                            registry.heartbeat(worker, started.plusSeconds(10));
+                            registry.markGracefulStop(worker);
+                            assertThat(controller.workers().workers())
+                                    .containsExactly(
+                                            new AdminDtos.WorkerResponse(
+                                                    "worker-a",
+                                                    "host-a",
+                                                    123,
+                                                    "2026-03-01T10:00:00Z",
+                                                    "2026-03-01T10:00:10Z",
+                                                    true));
+                        });
     }
 
     @Test

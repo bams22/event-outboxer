@@ -359,8 +359,7 @@ public class OutboxProperties {
     }
 
     /**
-     * Retention of the archive table and of accumulated {@code DISABLED} events (ADR-0019). Both
-     * thresholds default to {@code null} = off — deleting data is never a surprise default.
+     * Opt-in retention of archive rows and {@code DISABLED} events (ADR-0019).
      */
     @Getter
     @Setter
@@ -371,13 +370,20 @@ public class OutboxProperties {
         private @Nullable Duration archiveOlderThan;
 
         /**
-         * Delete {@code DISABLED} events created earlier than this ago (age approximated by {@code
-         * created_at}). {@code null} (default): off.
+         * How long to keep an event after its latest transition to {@code DISABLED}.
+         * By default, event types without a specific rule are kept indefinitely.
          */
         private @Nullable Duration disabledOlderThan;
 
         /**
-         * Rows deleted per statement; a pass loops until a batch comes back short.
+         * Override the recovery window for exact event type names. Use a positive duration
+         * with a unit such as {@code 7d} or {@code 12h}, or the quoted string {@code "off"}
+         * to retain a type indefinitely even when a global window is configured.
+         */
+        private Map<String, String> disabledOlderThanPerType = new LinkedHashMap<>();
+
+        /**
+         * Maximum rows deleted per statement across all event types.
          */
         private int batchSize = 1000;
 

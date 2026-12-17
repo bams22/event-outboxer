@@ -54,6 +54,38 @@ when it processes the event.
 queued confirmation for order <id> (attempt 1)
 ```
 
+## Open the admin UI
+
+The optional `admin-ui` Maven profile uses the local 0.11.0 snapshot. It
+adds the UI dependency and activates the matching Spring profile for
+`spring-boot:run`. The usual example still uses the released BOM. Start
+with a fresh demo database or follow both upgrade procedures above.
+
+From the repository root, install the snapshot and start the example
+with PostgreSQL running. Supply `OUTBOX_ADMIN_USERNAME` and
+`OUTBOX_ADMIN_PASSWORD` through the environment before launching it.
+
+```bash
+./mvnw -B -ntp -DskipTests install
+cd examples/spring-boot-postgres
+docker compose up -d
+../../mvnw -Padmin-ui spring-boot:run
+```
+
+Open [Event Outboxer](http://127.0.0.1:8080/outbox-ui/) and sign in.
+Create an order with the request above, using `127.0.0.1` as the host.
+Open **Archive** and select the new `SEND_ORDER_CONFIRMATION` event.
+**Replay** returns it to the queue. The confirmation handler recognizes
+the delivery and skips creating a second request.
+
+The profile binds the service to loopback, enables archiving and uses
+the isolated Basic API. It leaves `/outbox-admin` disabled. For HTTPS
+deployment and application tokens, see the
+[UI guide](../../docs/modules/event-outboxer-admin-ui.md).
+
+Run `../../mvnw -Padmin-ui verify` for the packaged UI integration test.
+It supplies its own test credentials and a disposable PostgreSQL instance.
+
 ## How duplicate delivery works
 
 The demo stores a request in `confirmation_requests`. It sends no email.

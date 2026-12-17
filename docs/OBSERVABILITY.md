@@ -566,22 +566,21 @@ another — tune each hot type separately.
 `event_outboxer.events.backlog{status="disabled"}` never dropping.
 
 **Diagnose**:
-- Find the rows: `SELECT id, event_type, attempts, last_fail_reason
-  FROM event_outboxer.events WHERE status = 'DISABLED' ORDER BY created_at
-  DESC LIMIT 50;`.
+- Inspect the most recent failures in the [Disabled view](modules/event-outboxer-admin-ui.md)
+  or query `SELECT id, event_type, disabled_at, attempts, last_fail_reason
+  FROM event_outboxer.events WHERE status = 'DISABLED' ORDER BY disabled_at
+  DESC, id DESC LIMIT 50`. For rows already disabled at upgrade,
+  `disabled_at` records [migration time](STORAGE.md#disabled-retention-rollout).
 - Correlate with `event_outboxer.handler.errors` and application logs — look
   for a single recurring exception across all the disabled events.
 - If `event_outboxer.events.serialization_errors` is the culprit, a DTO shape
   change is incompatible with events persisted by a previous version.
 
-**Fix**: fix the handler, then re-enable the affected rows:
-
-```sql
-UPDATE event_outboxer.events
-SET status = 'PENDING', attempts = 0, last_fail_reason = 'manually re-enabled',
-    version = version + 1
-WHERE id = ANY(...) AND status = 'DISABLED';
-```
+Fix the handler and use the [admin API](STORAGE.md#admin-api-preferred-over-raw-sql)
+to re-enable the affected rows. For [bulk relay copies](STREAM_RELAY_ADMIN.md#read-the-result),
+review the original before requesting a fresh delivery. If failures
+can be discarded after investigation, set a
+[recovery window per type](CONFIGURATION.md#event-outboxerretention).
 
 ### 3. Orphan recovery doesn't trigger after a crash
 
@@ -720,6 +719,15 @@ after force-reclaim`). The engine is `UP` — this is not a crash.
 
 ---
 
+## Bulk relay jobs
+
+Use [Bulk jobs](STREAM_RELAY_ADMIN.md#read-the-result) in the admin UI
+or `GET /relay/jobs/{id}` under the configured admin API prefix. The
+job counters track selection and broker outcomes across workers. The
+pending count for `outboxer-stream-relay-bulk` covers only copies
+currently waiting in the outbox. To judge whether the chosen speed is
+safe, check subscriber lag or queue depth at the destination.
+
 ## Related documents
 
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md) — engine design and data flows.
@@ -733,7 +741,9 @@ after force-reclaim`). The engine is `UP` — this is not a crash.
 Use `GET /actuator/outboxadmin/pending-types` or
 `GET /outbox-admin/pending-types` with the usual admin permissions.
 In plain Java call `engine.pendingTypes()`. Both HTTP endpoints wrap the
-list in a `types` field.
+list in a `types` field. The [admin UI](modules/event-outboxer-admin-ui.md)
+shows this information on its Dashboard. The Workers screen shows the
+last heartbeat reported by each registered worker.
 
 ```json
 {"types":[{"eventType":"OLD_ORDER","pending":12,"oldestPendingRunAt":"2026-12-15T11:00:00Z","overdueMillis":45000,"hasLocalPoller":false}]}

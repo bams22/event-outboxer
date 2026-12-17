@@ -31,6 +31,7 @@ import io.github.bams22.outboxer.domain.ClaimedEvent;
 import io.github.bams22.outboxer.domain.CoalescedEvent;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.Clock;
+import io.github.bams22.outboxer.spi.DispatchGate;
 import io.github.bams22.outboxer.spi.EntityLocker;
 import io.github.bams22.outboxer.spi.EventSerializerRegistry;
 import io.github.bams22.outboxer.spi.EventStore;
@@ -163,7 +164,9 @@ public final class HandlerDispatcher {
         inFlight.queued(claimed);
     }
 
-    /** Entry point invoked by the per-type handler executor for each claimed event. */
+    /**
+     * Entry point invoked by the per-type handler executor for each claimed event.
+     */
     public void dispatch(ClaimedEvent claimed) {
         Objects.requireNonNull(claimed, "claimed must not be null");
         // Register for the WHOLE dispatch — listeners, deserialization, lock acquisition, handler,
@@ -294,7 +297,31 @@ public final class HandlerDispatcher {
                     return;
                 }
             }
-            EventOutcome outcome = invokeHandler(claimed, handler, payload, lockKey, lock);
+            DispatchGate.Result admission = DispatchGate.Result.PROCEED;
+            if (handler instanceof DispatchGate<?> gate) {
+                DispatchGate.Decision decision = admit(gate, claimed, payload);
+                if (decision instanceof DispatchGate.Defer defer) {
+                    handle.consumeInterrupt();
+                    try {
+                        store.release(
+                                claimed.id(),
+                                workerId,
+                                claimed.claimedVersion(),
+                                "dispatch deferred",
+                                clock.now().plus(defer.delay()));
+                    } catch (RuntimeException ex) {
+                        releaseAfterFinalizeFailure(claimed, ex);
+                    }
+                    return;
+                }
+                admission = (DispatchGate.Result) decision;
+            }
+            EventOutcome outcome =
+                    switch (admission) {
+                        case PROCEED -> invokeHandler(claimed, handler, payload, lockKey, lock);
+                        case COMPLETE -> EventOutcome.success();
+                        case REJECT -> EventOutcome.fail("dispatch denied by handler");
+                    };
             // A watchdog interrupt has served its whole purpose the moment the handler unwound.
             // Clear it before any storage or locker call: an interrupted finalize can kill a pooled
             // JDBC connection — and under group-commit batching that failure is shared with every
@@ -460,6 +487,19 @@ public final class HandlerDispatcher {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private @Nullable String extractLockKeyTyped(EventHandler handler, Object payload) {
         return handler.extractLockKey(payload);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> DispatchGate.Decision admit(
+            DispatchGate<T> gate, ClaimedEvent claim, Object payload) {
+        try {
+            return Objects.requireNonNull(gate.admit(claim, workerId, (T) payload));
+        } catch (RuntimeException ex) {
+            // A missing decision must never allow a send or exhaust the attempt budget.
+            listener.onStorageError(new StorageErrorInfo("admission", ex));
+            log.warn("Admission check failed for eventId={}, deferring dispatch", claim.id(), ex);
+            return new DispatchGate.Defer(FINALIZE_FAILURE_RETRY_DELAY);
+        }
     }
 
     private EventOutcome invokeHandler(

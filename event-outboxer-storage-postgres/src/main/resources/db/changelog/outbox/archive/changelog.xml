@@ -73,4 +73,22 @@
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>
+
+    <changeSet id="outbox-archive-012-relay" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/archive/V012__outbox_archive_relay.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
+
+    <changeSet id="outbox-archive-014-bulk-relay" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/archive/V014__outbox_relay_jobs.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
 </databaseChangeLog>

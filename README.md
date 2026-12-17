@@ -53,6 +53,9 @@ Transactional Outbox pattern.
   ([ADR-0038](docs/adr/0038-event-tracking-by-id-and-bounded-await.md)).
 - **[Inspect pending types](docs/OBSERVABILITY.md#pending-event-types)** to
   spot overdue work and see which types this instance polls.
+- **[Admin UI](docs/modules/event-outboxer-admin-ui.md)** for Spring MVC
+  applications. Inspect events and worker heartbeats, re-enable failed
+  events or replay archive entries in a browser.
 - **Deep Spring Boot integration**: MDC / tracing / security-context
   propagation via `ContextPropagatingTaskDecorator`, graceful shutdown
   through `SmartLifecycle`.
@@ -152,6 +155,11 @@ before starting 0.11, even with archiving disabled. Liquibase accepts
 the original checksums. If using the archive, pause replay, apply V010
 and drain attempts from both versions before resuming replay. See the
 [archive upgrade procedure](docs/STORAGE.md#upgrading-an-archive-to-011).
+Plan the [V011–V014 index builds](docs/STORAGE.md#relay-administration-rollout)
+and [V015–V016 disabled retention rollout](docs/STORAGE.md#disabled-retention-rollout)
+before deployment. Both can block writes even with the features off.
+Pause automatic `DISABLED` cleanup on all 0.10 instances first. After
+the upgrade, [set recovery windows per type](docs/CONFIGURATION.md#event-outboxerretention).
 
 ```java
 @Service
@@ -269,6 +277,26 @@ new PostgreSQL default is the lease-table locker
 moving to it means applying migration V005 and setting
 `event-outboxer.lock.type: postgres-lease`, so it is a deliberate
 migration rather than a coordinate swap.
+
+## Admin UI
+
+From 0.11, add `io.github.bams22:event-outboxer-admin-ui` to a Spring MVC
+application using the outbox BOM. The UI is disabled by default.
+Choose a [dedicated Basic account](docs/modules/event-outboxer-admin-ui.md#basic)
+or [application token](docs/modules/event-outboxer-admin-ui.md#application-token),
+then open `/outbox-ui/` on the application port. Both modes allow writes
+and access to event payloads. Use HTTPS in production.
+
+For Spring Cloud Stream, [enable Stream Relay](docs/STREAM_RELAY_ADMIN.md)
+to find messages by binding, time and a JSON field. Republish creates
+new outbox IDs and leaves the originals archived. Check the current
+destination first. All current subscribers can process the copies.
+For larger selections, prepare a [bulk job](docs/STREAM_RELAY_ADMIN.md#bulk-jobs)
+across all archive pages, check the exact count and confirm a rate.
+Operators can pause the job or change its speed while it runs.
+
+Try the `admin-ui` profile in the
+[PostgreSQL example](examples/spring-boot-postgres/README.md).
 
 ## Observability at a glance
 

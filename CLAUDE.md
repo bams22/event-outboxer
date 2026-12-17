@@ -10,7 +10,7 @@ an embedded, per-service outbox (not a cross-service shared-DB bridge —
 see [ADR-0001](docs/adr/0001-local-embedded-outbox-scope.md)).
 
 Architecture is fully designed before implementation — see
-[docs/](docs/) and the 38 ADRs in [docs/adr/](docs/adr/). Treat the
+[docs/](docs/) and the 41 ADRs in [docs/adr/](docs/adr/). Treat the
 ADRs as the source of truth: if implementation must deviate from an
 ADR, amend the ADR in the same PR.
 
@@ -28,7 +28,7 @@ ADR, amend the ADR in the same PR.
 - PostgreSQL 15+, KeyDB 6 / Redis 7 (adapter-level).
 - JUnit 5 + AssertJ + Testcontainers for testing.
 
-## Module layout (21 published modules + 1 relocation stub + 1 unpublished harness)
+## Module layout (22 published modules + 1 relocation stub + 1 unpublished harness)
 
 ```
 event-outboxer (parent pom)
@@ -49,9 +49,10 @@ event-outboxer (parent pom)
 ├── event-outboxer-metrics-micrometer      MicrometerOutboxListener
 ├── event-outboxer-tracing-otel            OpenTelemetry OutboxTracer (ADR-0023)
 ├── event-outboxer-tracing-micrometer      Micrometer Tracing OutboxTracer (ADR-0023)
-├── event-outboxer-relay-spring-cloud-stream  StreamOutboxPublisher facade + built-in StreamBridge relay handler (ADR-0032)
+├── event-outboxer-relay-spring-cloud-stream  StreamOutboxPublisher, relay handler and optional administration (ADR-0032, ADR-0040)
 ├── event-outboxer-admin-actuator          Actuator endpoint over OutboxAdmin SPI
 ├── event-outboxer-admin-rest              opt-in REST controller over OutboxAdmin SPI
+├── event-outboxer-admin-ui                opt-in Spring MVC console over shared admin operations (ADR-0039)
 ├── event-outboxer-testkit                 SettableClock, ManualEngine, assertions
 ├── event-outboxer-spring-boot-starter     autoconfiguration + SmartLifecycle + TX integration
 └── event-outboxer-benchmark               NEVER PUBLISHED: load/invariant harness over the starter + PG (ADR-0034)
@@ -140,12 +141,12 @@ in a new or amended ADR.
    JVM, not per in-flight event. See
    [ADR-0005](docs/adr/0005-workers-heartbeat-table.md).
 9. **Spring appears only in `event-outboxer-spring-boot-starter`, the
-   two admin surface modules (`-admin-actuator`, `-admin-rest`) and the
+   three admin modules (`-admin-actuator`, `-admin-rest`, `-admin-ui`) and the
    Spring Cloud Stream relay (`-relay-spring-cloud-stream`)** —
    autoconfiguration, TransactionAwareDataSourceProxy,
    `ThreadPoolTaskExecutor` with `ContextPropagatingTaskDecorator`;
    the admin and relay modules are Spring-integration surfaces by
-   nature (ADR-0019, ADR-0032). Core and storage/lock adapters stay
+   nature (ADR-0019, ADR-0032, ADR-0039). Core and storage/lock adapters stay
    Spring-free. See
    [ADR-0009](docs/adr/0009-spring-task-executor-in-starter.md).
 
@@ -207,7 +208,7 @@ in a new or amended ADR.
 - **PostgreSQL schema and SQL**: [docs/STORAGE.md](docs/STORAGE.md)
 - **Terminology**: [docs/GLOSSARY.md](docs/GLOSSARY.md)
 - **Rationale for every design decision**:
-  [docs/adr/README.md](docs/adr/README.md) (38 ADRs)
+  [docs/adr/README.md](docs/adr/README.md) (41 ADRs)
 - **Implementation roadmap (phases P0–P10)**: see the plan file noted
   in the user's plan tooling.
 
@@ -223,8 +224,8 @@ in a new or amended ADR.
   can look up its state or wait, bounded, for it to be finalised, but no
   handler result value is ever stored or returned.
   [ADR-0038](docs/adr/0038-event-tracking-by-id-and-bounded-await.md).
-- NOT a standalone job scheduler à la jobrunr — no lambda capture, no
-  dashboard (in MVP), no cron (in MVP).
+- NOT a standalone job scheduler à la jobrunr. The optional admin UI
+  manages stored outbox events. Lambda capture and cron are out of scope.
 
 ## Publication
 

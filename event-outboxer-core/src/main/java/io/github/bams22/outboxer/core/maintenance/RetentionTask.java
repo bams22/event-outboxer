@@ -13,12 +13,17 @@ import io.github.bams22.outboxer.api.observer.OutboxListener;
 import io.github.bams22.outboxer.api.observer.RetentionPurgedInfo;
 import io.github.bams22.outboxer.core.config.RetentionConfig;
 import io.github.bams22.outboxer.spi.Clock;
+import io.github.bams22.outboxer.spi.DisabledRetention;
+import io.github.bams22.outboxer.spi.DisabledRetentionPolicy;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.IntSupplier;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Periodic retention pass over the archive table and the accumulated {@code DISABLED} rows
@@ -36,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 public final class RetentionTask implements Runnable {
 
     private final OutboxAdmin admin;
+    private final @Nullable DisabledRetention disabledRetention;
     private final OutboxListener listener;
     private final Clock clock;
     private final RetentionConfig config;
@@ -46,51 +52,80 @@ public final class RetentionTask implements Runnable {
         this.listener = Objects.requireNonNull(listener, "listener must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.config = Objects.requireNonNull(config, "config must not be null");
+        if (!config.disabledEnabled()) {
+            this.disabledRetention = null;
+        } else if (admin instanceof DisabledRetention capable) {
+            this.disabledRetention = capable;
+        } else {
+            throw new IllegalArgumentException(
+                    "Automatic cleanup of DISABLED events requires an OutboxAdmin implementing"
+                            + " DisabledRetention");
+        }
     }
 
-    /** Interval between passes, exposed for the scheduler. */
+    /**
+     * Interval between passes, exposed for the scheduler.
+     */
     public Duration interval() {
         return config.interval();
     }
 
     @Override
     public void run() {
-        RuntimeException firstFailure = null;
-        long archivedPurged = 0;
-        Duration archiveAge = config.archiveOlderThan();
-        if (archiveAge != null) {
-            Instant threshold = clock.now().minus(archiveAge);
-            try {
-                archivedPurged =
-                        sweep("archive", () -> admin.purgeArchive(threshold, config.batchSize()));
-            } catch (RuntimeException ex) {
-                firstFailure = ex;
-            }
+        Instant now = clock.now();
+        Sweep archived = Sweep.EMPTY;
+        Instant threshold = cutoff(now, config.archiveOlderThan());
+        if (threshold != null) {
+            archived = sweep("archive", () -> admin.purgeArchive(threshold, config.batchSize()));
         }
-        long disabledPurged = 0;
-        Duration disabledAge = config.disabledOlderThan();
-        if (disabledAge != null) {
-            Instant threshold = clock.now().minus(disabledAge);
-            try {
-                disabledPurged =
-                        sweep(
-                                "disabled",
-                                () -> admin.purgeDisabled(null, threshold, config.batchSize()));
-            } catch (RuntimeException ex) {
-                if (firstFailure == null) {
-                    firstFailure = ex;
-                }
-            }
+        Sweep disabled = sweepDisabled(now);
+        if (archived.purged() + disabled.purged() > 0) {
+            listener.onRetentionPurged(
+                    new RetentionPurgedInfo(archived.purged(), disabled.purged()));
         }
-        if (archivedPurged + disabledPurged > 0) {
-            listener.onRetentionPurged(new RetentionPurgedInfo(archivedPurged, disabledPurged));
-        }
+        RuntimeException firstFailure =
+                archived.failure() != null ? archived.failure() : disabled.failure();
         if (firstFailure != null) {
             throw firstFailure;
         }
     }
 
-    private long sweep(String what, IntSupplier purgeBatch) {
+    private Sweep sweepDisabled(Instant passStart) {
+        if (disabledRetention == null || Thread.currentThread().isInterrupted()) {
+            return Sweep.EMPTY;
+        }
+        Instant now;
+        try {
+            now = disabledRetention.disabledRetentionTime(passStart);
+        } catch (RuntimeException ex) {
+            log.warn("Could not read the retention clock for disabled events", ex);
+            return new Sweep(0, ex);
+        }
+        var overrides = new HashMap<String, Optional<Instant>>();
+        config.disabledOlderThanPerType()
+                .forEach((type, age) -> overrides.put(type, Optional.ofNullable(cutoff(now, age))));
+        var policy =
+                new DisabledRetentionPolicy(cutoff(now, config.disabledOlderThan()), overrides);
+        return sweep(
+                "disabled",
+                () -> disabledRetention.purgeExpiredDisabled(policy, config.batchSize()));
+    }
+
+    private static @Nullable Instant cutoff(Instant now, @Nullable Duration window) {
+        // A window longer than the entire representable past cannot expire any event.
+        if (window == null
+                || window.isZero()
+                || window.compareTo(Duration.between(Instant.MIN, now)) >= 0) {
+            return null;
+        }
+        return now.minus(window);
+    }
+
+    private record Sweep(long purged, @Nullable RuntimeException failure) {
+        private static final Sweep EMPTY = new Sweep(0, null);
+    }
+
+    private Sweep sweep(String what, IntSupplier purgeBatch) {
         long total = 0;
         try {
             // Bound each pass: yield to the scheduler even if the backlog keeps growing.
@@ -107,8 +142,8 @@ public final class RetentionTask implements Runnable {
         } catch (RuntimeException ex) {
             log.warn(
                     "retention sweep of {} failed after {} row(s): {}", what, total, ex.toString());
-            throw ex;
+            return new Sweep(total, ex);
         }
-        return total;
+        return new Sweep(total, null);
     }
 }

@@ -291,6 +291,58 @@ Lower `event-outboxer.tracker.poll-interval` and the event types'
 such tests fast. `PostgresTrackerITBase` in the starter's tests is a
 worked example.
 
+## Admin UI checks
+
+The [admin UI](modules/event-outboxer-admin-ui.md) ships its assets in the
+JAR. The normal Maven build needs only the Java toolchain. To run the
+servlet tests, including integration with a host security configuration,
+run this command from the repository root.
+
+```bash
+./mvnw -B -ntp -pl event-outboxer-admin-ui -am verify -P it
+```
+
+The optional [browser suite](../event-outboxer-admin-ui/src/test/browser/admin-ui.test.cjs)
+uses Playwright with Chromium and fixture responses. It checks the
+sign-in form, token headers, event navigation and confirmation dialogs.
+[Stream Relay](STREAM_RELAY_ADMIN.md) cases cover feature visibility,
+empty pages with a continuation and retrying the same confirmation after
+a lost response. [Bulk job](STREAM_RELAY_ADMIN.md#bulk-jobs) cases
+cover preparation and confirmation, rate changes, pausing and draining,
+stale controls, polling, item pages and mobile layouts. These tests run
+without contacting a real service.
+With Node.js available, use a temporary directory for the test dependency.
+
+```bash
+tools=$(mktemp -d)
+npm install --prefix "$tools" playwright
+"$tools/node_modules/.bin/playwright" install chromium
+NODE_PATH="$tools/node_modules" node --test event-outboxer-admin-ui/src/test/browser/admin-ui.test.cjs
+```
+
+To use an existing compatible Chromium executable, skip the browser
+installation and set `CHROMIUM_PATH` to its absolute path.
+
+## Bulk relay jobs
+
+`BulkRelayClusterIT` starts two worker contexts and a publish-only admin
+against the same PostgreSQL database. The test suspends delivery, restarts
+both workers with a paused job and verifies the IDs after resuming.
+`PostgresRelayJobStoreIT` checks the shared permit budget with a controlled
+database clock, including concurrent claims and retries.
+
+Run the storage test below after installing the reactor locally to exercise
+a million matching originals. It loads a disposable archive, builds the
+selection in pages of 500, verifies that no copy was enqueued before
+confirmation and checks a bounded cleanup transaction. The test measures
+storage work only. It does not publish to a broker.
+
+```bash
+./mvnw -B -ntp -pl event-outboxer-storage-postgres -P it verify \
+  -Dit.test=PostgresRelayJobStoreIT#largeSelectionsUseBoundedReadsAndRetainTheOriginalArchiveTime \
+  -Doutboxer.test.bulk.rows=1000000
+```
+
 ## Related documents
 
 - [docs/OBSERVABILITY.md](OBSERVABILITY.md) — what the engine emits at

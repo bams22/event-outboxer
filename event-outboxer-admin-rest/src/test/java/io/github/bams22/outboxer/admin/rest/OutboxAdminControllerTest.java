@@ -15,9 +15,11 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.bams22.outboxer.domain.ArchivedEvent;
 import io.github.bams22.outboxer.domain.ClaimedEvent;
 import io.github.bams22.outboxer.domain.PendingEvent;
 import io.github.bams22.outboxer.domain.SerializedPayload;
@@ -33,6 +35,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +59,23 @@ class OutboxAdminControllerTest {
     private InMemoryEventStore store;
     private MockMvc mvc;
 
+    @Test
+    void noRelayIsExposedWithoutTheOptInService() throws Exception {
+        mvc.perform(get("/outbox-admin/overview"))
+                .andExpect(jsonPath("$.relayEnabled").value(false))
+                .andExpect(jsonPath("$.relayBulkEnabled").value(false));
+        for (String action : List.of("search", "republish")) {
+            mvc.perform(
+                            post("/outbox-admin/relay/" + action)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{}"))
+                    .andExpect(status().isNotFound());
+        }
+        mvc.perform(get("/outbox-admin/relay/jobs"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().string("Cache-Control", "no-store"));
+    }
+
     @BeforeEach
     void setUp() {
         store = new InMemoryEventStore();
@@ -63,6 +83,14 @@ class OutboxAdminControllerTest {
                 MockMvcBuilders.standaloneSetup(
                                 new OutboxAdminController(new InMemoryOutboxAdmin(store), store))
                         .build();
+    }
+
+    @Test
+    void protectedDetailsAreNotCacheableEvenWithoutAHostHeaderWriter() throws Exception {
+        UUID id = disableOne("ORDER", "sensitive");
+        mvc.perform(get("/outbox-admin/events/{id}", id).header("X-Auth-Token", "example"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"));
     }
 
     @Test
@@ -81,6 +109,135 @@ class OutboxAdminControllerTest {
     }
 
     @Test
+    void overviewReportsStoreTotalsWithoutPayload() throws Exception {
+        store.save(pendingEvent("RETIRED", "secret"));
+        store.save(pendingEvent("RETIRED", "another"));
+        disableOne("DISABLED_ONLY", "ignored");
+
+        mvc.perform(get("/outbox-admin/overview"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalPending").value(2))
+                .andExpect(jsonPath("$.totalProcessing").value(0))
+                .andExpect(jsonPath("$.totalDisabled").value(1))
+                .andExpect(jsonPath("$.takenAt").exists())
+                .andExpect(jsonPath("$.payload").doesNotExist());
+    }
+
+    @Test
+    void workersUnavailableWithoutRegistry() throws Exception {
+        mvc.perform(get("/outbox-admin/workers"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.workers", hasSize(0)));
+    }
+
+    @Test
+    void archiveListingUnavailableWithoutArchiveSupport() throws Exception {
+        mvc.perform(get("/outbox-admin/archive"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.events", hasSize(0)))
+                .andExpect(jsonPath("$.nextCursor", nullValue()));
+    }
+
+    @Test
+    void archiveRoutesUseArchiveDataWhenTheIdIsAlsoActive() throws Exception {
+        PendingEvent active = pendingEvent("ACTIVE", "hot");
+        store.save(active);
+        ArchivedEvent archived =
+                ArchivedEvent.builder()
+                        .id(active.id())
+                        .eventType("ARCHIVE")
+                        .payload(SerializedPayload.ofText("\"archive\""))
+                        .payloadFormat("test-json")
+                        .payloadClass("java.lang.String")
+                        .priority((short) 4)
+                        .attempts(2)
+                        .createdAt(CURSOR_AT.minusSeconds(60))
+                        .runAt(CURSOR_AT.minusSeconds(30))
+                        .lastFailReason("first attempt failed")
+                        .traceContext(Map.of("traceparent", "trace-id"))
+                        .archivedAt(CURSOR_AT)
+                        .archivedBy(WORKER.value())
+                        .build();
+        var archiveAdmin = new ArchiveStubAdmin(archived);
+        MockMvc withArchive =
+                MockMvcBuilders.standaloneSetup(new OutboxAdminController(archiveAdmin, store))
+                        .build();
+
+        withArchive
+                .perform(get("/outbox-admin/events/{id}", active.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.eventType").value("ACTIVE"));
+        withArchive
+                .perform(get("/outbox-admin/archive/{id}", active.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.eventType").value("ARCHIVE"))
+                .andExpect(jsonPath("$.status").value("ARCHIVED"))
+                .andExpect(jsonPath("$.payload").value("\"archive\""))
+                .andExpect(jsonPath("$.priority").value(4))
+                .andExpect(jsonPath("$.lastFailReason").value("first attempt failed"))
+                .andExpect(jsonPath("$.runAt").value("2026-02-01T10:15:00.123456Z"))
+                .andExpect(jsonPath("$.traceContext.traceparent").value("trace-id"));
+
+        withArchive
+                .perform(
+                        get("/outbox-admin/archive")
+                                .param("type", "ARCHIVE")
+                                .param("archivedAfter", "2026-02-01T10:15:30Z")
+                                .param("archivedBefore", "2026-02-01T10:15:31Z")
+                                .param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.events", hasSize(1)))
+                .andExpect(jsonPath("$.events[0].id").value(active.id().toString()))
+                .andExpect(jsonPath("$.nextCursor").value(CURSOR_AT + "_" + active.id()));
+        withArchive
+                .perform(
+                        get("/outbox-admin/archive").param("cursor", CURSOR_AT + "_" + active.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.events", hasSize(0)));
+        withArchive
+                .perform(get("/outbox-admin/archive").param("archivedAfter", "invalid-time"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rejectsMalformedCursorTimestamp() throws Exception {
+        mvc.perform(get("/outbox-admin/events").param("cursor", "bogus_" + NEXT_ID))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("malformed cursor"));
+    }
+
+    @Test
+    void rejectsMissingPurgeCutoffsAndEventTypes() throws Exception {
+        mvc.perform(
+                        post("/outbox-admin/purge/archive")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("archivedBefore is required"));
+        mvc.perform(
+                        post("/outbox-admin/purge/disabled")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("olderThan is required"));
+        mvc.perform(
+                        post("/outbox-admin/events/reenable-all")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("eventType is required"));
+        mvc.perform(
+                        post("/outbox-admin/events/replay-all")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"eventType\": \" \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("eventType is required"));
+    }
+
+    @Test
     @DisplayName("GET /events lists the DISABLED backlog with a cursor on full pages")
     void listsDisabled() throws Exception {
         for (int i = 0; i < 3; i++) {
@@ -90,11 +247,50 @@ class OutboxAdminControllerTest {
         mvc.perform(get("/outbox-admin/events").param("limit", "3"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.events", hasSize(3)))
+                .andExpect(jsonPath("$.events[0].disabledAt").isString())
                 .andExpect(jsonPath("$.nextCursor", notNullValue()));
         mvc.perform(get("/outbox-admin/events").param("limit", "10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.events", hasSize(3)))
                 .andExpect(jsonPath("$.nextCursor", nullValue()));
+    }
+
+    @Test
+    void previousResponseConstructorsLeaveTheDisableTimeUnknown() {
+        var original =
+                new AdminDtos.EventResponse(
+                        NEXT_ID,
+                        "T",
+                        "DISABLED",
+                        1,
+                        Instant.EPOCH,
+                        CURSOR_AT,
+                        "failed",
+                        "json",
+                        "test.Order",
+                        "{}",
+                        null,
+                        null);
+        var withClaimFields =
+                new AdminDtos.EventResponse(
+                        NEXT_ID,
+                        "T",
+                        "DISABLED",
+                        1,
+                        Instant.EPOCH,
+                        CURSOR_AT,
+                        "failed",
+                        "json",
+                        "test.Order",
+                        "{}",
+                        null,
+                        null,
+                        (short) 2,
+                        Map.of(),
+                        null,
+                        null);
+        assertThat(original.disabledAt()).isNull();
+        assertThat(withClaimFields.disabledAt()).isNull();
     }
 
     @Test
@@ -106,6 +302,7 @@ class OutboxAdminControllerTest {
         mvc.perform(get("/outbox-admin/events/{id}", keyed.id()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.disabledAt", nullValue()))
                 .andExpect(jsonPath("$.dedupKey").value("rest-key"));
         mvc.perform(get("/outbox-admin/events/{id}", UUID.randomUUID()))
                 .andExpect(status().isNotFound());
@@ -318,6 +515,44 @@ class OutboxAdminControllerTest {
                 @Nullable ArchiveCursor after) {
             cursorsSeen.add(after);
             return bulk;
+        }
+    }
+
+    private static final class ArchiveStubAdmin extends StubOutboxAdmin {
+
+        private final ArchivedEvent event;
+
+        ArchiveStubAdmin(ArchivedEvent event) {
+            this.event = event;
+        }
+
+        @Override
+        public boolean supportsArchiveListing() {
+            return true;
+        }
+
+        @Override
+        public Optional<ArchivedEvent> findInArchive(UUID id) {
+            return event.id().equals(id) ? Optional.of(event) : Optional.empty();
+        }
+
+        @Override
+        public List<ArchivedEvent> findArchived(
+                @Nullable String eventType,
+                @Nullable Instant archivedAfter,
+                @Nullable Instant archivedBefore,
+                int limit,
+                @Nullable ArchiveCursor after) {
+            assertThat(limit).isPositive();
+            if (after != null) {
+                assertThat(after).isEqualTo(new ArchiveCursor(CURSOR_AT, event.id()));
+                return List.of();
+            }
+            assertThat(eventType).isEqualTo("ARCHIVE");
+            assertThat(archivedAfter).isEqualTo(Instant.parse("2026-02-01T10:15:30Z"));
+            assertThat(archivedBefore).isEqualTo(Instant.parse("2026-02-01T10:15:31Z"));
+            assertThat(limit).isEqualTo(1);
+            return List.of(event);
         }
     }
 }

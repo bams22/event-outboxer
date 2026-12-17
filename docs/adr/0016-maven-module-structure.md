@@ -20,7 +20,7 @@ modules, their dependencies, and the publication strategy.
 
 ## Decision
 
-### 21 modules (+ 1 unpublished harness, see the 2026-09-04 amendment)
+### 22 published modules plus a relocation stub and an unpublished harness
 
 ```
 event-outboxer (root parent pom)
@@ -43,6 +43,7 @@ event-outboxer (root parent pom)
 ├── event-outboxer-relay-spring-cloud-stream  Spring Cloud Stream relay (ADR-0032)
 ├── event-outboxer-admin-actuator           Actuator endpoint over OutboxAdmin
 ├── event-outboxer-admin-rest               REST controller over OutboxAdmin
+├── event-outboxer-admin-ui                 Embedded Spring MVC console (ADR-0039)
 ├── event-outboxer-testkit                  Test utilities
 ├── event-outboxer-spring-boot-starter      Autoconfiguration + SmartLifecycle
 └── event-outboxer-benchmark                Load/invariant harness — never published (ADR-0034)
@@ -82,6 +83,9 @@ Why `groupId=io.github.bams22` (rather than
 | `-tracing-otel` | `io.github.bams22.outboxer.tracing.otel.*` |
 | `-tracing-micrometer` | `io.github.bams22.outboxer.tracing.micrometer.*` |
 | `-relay-spring-cloud-stream` | `io.github.bams22.outboxer.relay.stream.*` |
+| `-admin-actuator` | `io.github.bams22.outboxer.admin.actuator.*` |
+| `-admin-rest` | `io.github.bams22.outboxer.admin.rest.*` |
+| `-admin-ui` | `io.github.bams22.outboxer.admin.ui.*` |
 | `-testkit` | `io.github.bams22.outboxer.testkit.*` |
 | `-spring-boot-starter` | `io.github.bams22.outboxer.spring.*` |
 
@@ -97,6 +101,8 @@ Why `groupId=io.github.bams22` (rather than
                            └── testkit
 
      metrics-micrometer ──→ api (implements OutboxListener)
+     admin-ui ──→ admin-rest ──→ api + spi
+     admin-actuator ──→ api + spi
      tracing-otel, tracing-micrometer ──→ api + spi (implement OutboxTracer, ADR-0023)
 ```
 
@@ -228,7 +234,7 @@ The BOM POM manages:
 
 ### Negative consequences
 
-- 21 modules — more than a monorepo. That is the price of the pluggable
+- 22 published modules. That is the price of the pluggable
   architecture. (`event-outboxer-cache-redis` was added after the
   original decision when `MetricsSnapshotCache` became an SPI port;
   `event-outboxer-lock-postgres-lease` was added by ADR-0022 so the
@@ -319,11 +325,19 @@ Boot BOM does not carry Redisson, the same as for `protobuf-java`. The
 count above becomes 21 published modules; the reactor builds 22 plus
 the relocation stub.
 
+## Amendment (2026-12-16) — embedded admin UI
+
+[ADR-0039](0039-embedded-admin-ui.md) adds `event-outboxer-admin-ui` to
+the reactor and BOM as the 22nd published module. It uses shared operations
+and DTOs from `event-outboxer-admin-rest`. Both remain optional for
+applications. All three admin modules are Spring integration modules
+and must stay independent of the core and concrete storage adapters.
+
 ## Related decisions
 
 - [ADR-0010](0010-storage-agnostic-core-via-spi.md) — the pluggable
   architecture is the root principle.
 - [ADR-0002](0002-participate-in-client-transaction.md) — Spring
-  integration lives only in the starter.
-- [ADR-0009](0009-spring-task-executor-in-starter.md) — Spring classes
-  live only in the starter.
+  transaction integration lives in the starter.
+- [ADR-0009](0009-spring-task-executor-in-starter.md) — Spring task
+  executors live in the starter.

@@ -77,6 +77,23 @@ class OutboxAdminSecurityTest {
     }
 
     @Test
+    void diagnosticAndArchiveReadsRequireTheConfiguredAuthority() {
+        authenticate("OUTBOX_ADMIN");
+
+        assertThatThrownBy(controller::overview).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(controller::workers).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.archive(null, null, null, 50, null))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.archivedEvent(UUID.randomUUID()))
+                .isInstanceOf(AccessDeniedException.class);
+
+        authenticate("CUSTOM_PERMIT");
+        assertThat(controller.overview().totalPending()).isZero();
+        assertThat(controller.workers().available()).isFalse();
+        assertThat(controller.archive(null, null, null, 50, null).available()).isFalse();
+    }
+
+    @Test
     @DisplayName("the 400 handler is reachable through the method-security proxy")
     void badRequestHandlerStaysReachable() {
         authenticate("CUSTOM_PERMIT");

@@ -227,6 +227,8 @@ class RedisEntityLockerIT extends AbstractEntityLockerContractTest {
             locker.tryLock("pub", Duration.ofSeconds(30)).orElseThrow().close();
 
             assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+            // Wait for Redis to remove the test probe before checking the locker's subscriptions.
+            probe.sync().unsubscribe(channel);
         }
     }
 

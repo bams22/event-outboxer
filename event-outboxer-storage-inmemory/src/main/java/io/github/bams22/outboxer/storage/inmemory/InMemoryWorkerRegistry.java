@@ -13,6 +13,7 @@ import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.domain.WorkerInfo;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
+import io.github.bams22.outboxer.spi.WorkerStatus;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -105,6 +106,13 @@ public final class InMemoryWorkerRegistry implements WorkerRegistry {
             out.add(e.info);
         }
         return List.copyOf(out);
+    }
+
+    @Override
+    public List<WorkerStatus> findAllStatus() {
+        return entries.values().stream()
+                .map(e -> new WorkerStatus(e.info, e.lastHeartbeat, e.gracefulStop))
+                .toList();
     }
 
     private record Entry(WorkerInfo info, Instant lastHeartbeat, boolean gracefulStop) {

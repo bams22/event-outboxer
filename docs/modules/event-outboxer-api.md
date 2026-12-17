@@ -190,7 +190,7 @@ processing. The full callback catalogue with payloads is in
 
 | Type | Role |
 |---|---|
-| `Event` | full read projection (admin/API views), incl. `status`, `attempts`, `version`, `dedupKey` |
+| `Event` | full read projection (admin/API views), including `status`, `attempts`, `version`, `dedupKey` and nullable `disabledAt` for the current `DISABLED` period |
 | `PendingEvent` | what the publisher writes — payload already serialized, `payloadFormat` recorded |
 | `ClaimedEvent` | what the dispatcher processes; carries `claimedVersion` for optimistic locking ([ADR-0014](../adr/0014-optimistic-locking-via-version-field.md)) |
 | `ArchivedEvent` | row in the opt-in archive ([ADR-0008](../adr/0008-three-statuses-plus-optional-archive.md)) |

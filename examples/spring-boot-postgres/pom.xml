@@ -107,6 +107,22 @@
         </dependency>
     </dependencies>
 
+    <profiles>
+        <profile>
+            <id>admin-ui</id>
+            <properties>
+                <outboxer.version>0.11.0-SNAPSHOT</outboxer.version>
+                <spring-boot.run.profiles>admin-ui</spring-boot.run.profiles>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>io.github.bams22</groupId>
+                    <artifactId>event-outboxer-admin-ui</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+
     <build>
         <plugins>
             <plugin>

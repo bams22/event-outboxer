@@ -21,6 +21,7 @@ import io.github.bams22.outboxer.spi.EventStore;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
@@ -56,7 +57,12 @@ import org.testcontainers.junit.jupiter.Testcontainers;
             "event-outboxer.maintenance.heartbeat-interval=500ms",
             "event-outboxer.maintenance.dead-threshold=2s",
             "event-outboxer.maintenance.orphan-recovery-interval=1s",
-            "event-outboxer.maintenance.watchdog-interval=500ms"
+            "event-outboxer.maintenance.watchdog-interval=500ms",
+            "event-outboxer.retention.interval=100ms",
+            "event-outboxer.retention.disabled-older-than=30d",
+            "event-outboxer.retention.disabled-older-than-per-type.SEND_EMAIL=7d",
+            "event-outboxer.retention.disabled-older-than-per-type.CREATE_PAYMENT=180d",
+            "event-outboxer.retention.disabled-older-than-per-type.ORDER_CREATED=off"
             // No spring.flyway.locations: the outbox schema is migrated by the starter's own
             // Flyway instance (ADR-0028); the application's instance only sees db/migration.
         })
@@ -84,6 +90,41 @@ class PostgresStarterIT {
     @Autowired TransactionalPublishService publishService;
     @Autowired DataSource dataSource;
     @Autowired PlatformTransactionManager transactionManager;
+
+    @Test
+    void scheduledRetentionUsesDisablingTimeAndExactTypesWithoutLocalHandlers()
+            throws SQLException {
+        try (var connection = dataSource.getConnection();
+                var statement = connection.createStatement()) {
+            statement.execute(
+                    """
+                    INSERT INTO event_outboxer.events
+                        (id, event_type, payload, payload_format, payload_class, status, created_at, run_at, disabled_at)
+                    SELECT gen_random_uuid(), event_type, '{}', 'jackson-json', 'Json', 'DISABLED',
+                           now() - interval '365 days', now() - interval '300 days',
+                           now() - age_days * interval '1 day'
+                    FROM (VALUES ('FRESH', 1), ('EXPIRED', 60), ('SEND_EMAIL', 8),
+                                 ('CREATE_PAYMENT', 60), ('ORDER_CREATED', 300)) AS disabled(event_type, age_days)
+                    """);
+        }
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            var remaining = new ArrayList<String>();
+                            try (var connection = dataSource.getConnection();
+                                    var statement = connection.createStatement();
+                                    var rows =
+                                            statement.executeQuery(
+                                                    """
+                                                    SELECT event_type FROM event_outboxer.events
+                                                    WHERE status = 'DISABLED' ORDER BY event_type
+                                                    """)) {
+                                while (rows.next()) remaining.add(rows.getString(1));
+                            }
+                            assertThat(remaining)
+                                    .containsExactly("CREATE_PAYMENT", "FRESH", "ORDER_CREATED");
+                        });
+    }
 
     @Test
     @Transactional
@@ -211,7 +252,9 @@ class PostgresStarterIT {
         }
     }
 
-    /** Thin service wrapping a transactional publish so we can bracket commit in the test. */
+    /**
+     * Thin service wrapping a transactional publish so we can bracket commit in the test.
+     */
     static class TransactionalPublishService {
         private final OutboxEventPublisher publisher;
 

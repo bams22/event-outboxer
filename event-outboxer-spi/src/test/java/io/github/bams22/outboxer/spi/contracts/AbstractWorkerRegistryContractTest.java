@@ -93,6 +93,22 @@ public abstract class AbstractWorkerRegistryContractTest {
     }
 
     @Test
+    @DisplayName("worker diagnostics include each registered worker and drop deregistered workers")
+    void findAllStatus_tracksMembership() {
+        WorkerId one = new WorkerId("w-1");
+        WorkerId two = new WorkerId("w-2");
+        registry.register(workerInfo(one, "h-1"));
+        registry.register(workerInfo(two, "h-2"));
+        assertThat(registry.findAllStatus())
+                .extracting(status -> status.info().id())
+                .containsExactlyInAnyOrder(one, two);
+        registry.deregister(one);
+        assertThat(registry.findAllStatus())
+                .extracting(status -> status.info().host())
+                .containsExactly("h-2");
+    }
+
+    @Test
     @DisplayName("heartbeat() returns true for a known worker, false for an unknown one")
     void heartbeat_returnsWhetherUpdated() {
         WorkerId known = new WorkerId("w-known");

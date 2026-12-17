@@ -14,6 +14,7 @@ The table below is the quickest way to decide what to add to your `pom.xml`.
 | Spring Boot + PG with Redis-coordinated locks | `event-outboxer-spring-boot-starter` <br> `event-outboxer-storage-postgres` <br> `event-outboxer-lock-redis` (or `event-outboxer-lock-redisson` for apps that already run Redisson) | Additional: Lettuce 6 — or Redisson 3.52 and your own `RedissonClient` bean. |
 | Plain Java, no Spring | `event-outboxer-core` <br> `event-outboxer-storage-postgres` (or inmemory) <br> `event-outboxer-serializer-jackson` (or `-serializer-protobuf`) <br> `event-outboxer-lock-postgres-lease` (or postgres-advisory / redis / redisson / noop) | SLF4J, Jackson (or protobuf-java), adapter dependencies. |
 | Unit / integration tests for your handlers | `event-outboxer-testkit` (test scope) | Transitively brings in-memory adapter + Jackson. |
+| [Embedded administration console](docs/modules/event-outboxer-admin-ui.md) in a servlet application | `event-outboxer-admin-ui` | Includes `admin-rest` and local browser assets. Basic works without Spring Security. Token mode uses the application's security setup. |
 | Transactional publish to Kafka/RabbitMQ via Spring Cloud Stream | `event-outboxer-relay-spring-cloud-stream` <br> + your binder (e.g. `spring-cloud-stream-binder-kafka`) | Additional: Spring Cloud Stream (function core, integration). Configure an acknowledged producer send (Kafka: `producer.sync: true`) — see the module doc. |
 
 Always import the BOM first and let it manage versions:
@@ -52,9 +53,10 @@ Always import the BOM first and let it manage versions:
 | `event-outboxer-metrics-micrometer` | `OutboxListener` publishing to a Micrometer `MeterRegistry`. | `micrometer-core`. | Any Boot app with Micrometer/Observation; the starter auto-wires it if present. |
 | `event-outboxer-tracing-otel` | OpenTelemetry `OutboxTracer` — publish→handle trace continuity (ADR-0023); works with the OTel Java agent. | `opentelemetry-api`. | OTel-instrumented apps without Boot's Micrometer Tracing bridge; auto-detected by the starter. |
 | `event-outboxer-tracing-micrometer` | Micrometer `OutboxTracer` on the Observation API (ADR-0023) — propagation follows `management.tracing.*`; side effect: four meters under `<prefix>.publish{,.active}` / `<prefix>.process{,.active}`. | `micrometer-observation`, `micrometer-tracing`. | Boot Actuator tracing setups; wins over the OTel adapter when both are present. |
-| `event-outboxer-relay-spring-cloud-stream` | `StreamOutboxPublisher` facade + built-in `EventHandler` relaying stored messages through `StreamBridge` (event type `outboxer-stream-relay`, ADR-0032). | `event-outboxer-api`, `event-outboxer-serializer-jackson`, `spring-cloud-stream`. | Transactional publish to any Spring Cloud Stream binder without writing your own relay handler. |
+| `event-outboxer-relay-spring-cloud-stream` | `StreamOutboxPublisher` facade, built-in relay handler and optional administration of stored outputs. | `event-outboxer-api`, `event-outboxer-spi`, `event-outboxer-serializer-jackson`, `spring-cloud-stream`. | Transactional publishing through Spring Cloud Stream (ADR-0032), search and confirmed republishing to the original binding (ADR-0040), [rate-limited jobs](docs/STREAM_RELAY_ADMIN.md#bulk-jobs) for whole archive selections (ADR-0041). |
 | `event-outboxer-admin-actuator` | Actuator endpoint (`outboxadmin`) over the `OutboxAdmin` SPI. | Spring Boot Actuator. | Ops surface via the management port (ADR-0019). |
 | `event-outboxer-admin-rest` | Opt-in REST controller over `OutboxAdmin` with configurable `@PreAuthorize` authority. | Spring Web (+ optional Spring Security). | Ops surface on the app port when Actuator is not exposed (ADR-0019). |
+| `event-outboxer-admin-ui` | Embedded administration console with two authentication modes. | `event-outboxer-admin-rest`, Spring MVC. | Browser access on the application port (ADR-0039). |
 | `event-outboxer-testkit` | `SettableClock`, `ManualEngine`, `OutboxTestContext`, `RecordingOutboxListener`, fluent assertions, JUnit 5 extension. | `event-outboxer-core`, in-memory adapter, Jackson serializer. | Test-scope dependency for handler tests. |
 | `event-outboxer-spring-boot-starter` | Auto-configuration, property binding, `SmartLifecycle`, `TransactionAwareDataSourceProxy` wiring, actuator health. | Spring Boot auto-configure, jdbc, validation, `event-outboxer-serializer-jackson` (default serializer), Actuator (optional), every other adapter (optional). | Any Spring Boot 3.5+ app. |
 
@@ -94,6 +96,11 @@ The `event-outboxer-spi` jar is also published with the `tests` classifier
 so adapter modules can extend the abstract contract tests.
 
 ## Coordinates cheat-sheet
+
+The list below covers the 0.10.0 release. The new
+`io.github.bams22:event-outboxer-admin-ui` joins the BOM in 0.11.0.
+Use `0.11.0-SNAPSHOT` for **all** outbox modules when building this
+checkout locally.
 
 ```
 io.github.bams22:event-outboxer-bom:0.10.0                  (pom)

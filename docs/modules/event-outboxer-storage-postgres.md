@@ -32,9 +32,11 @@ infrastructure ([ADR-0020](../adr/0020-no-inmemory-storage-in-production.md)).
 |---|---|
 | `PostgresEventStore` | `EventStore`: save, claim (with the dedup sweep), finalize, reclaim, sweep, metrics snapshot. All SQL precomputed in the constructor. |
 | `PostgresWorkerRegistry` | `WorkerRegistry`: register / heartbeat / findDead / removeDead over `event_outboxer.workers`. |
-| `PostgresOutboxAdmin` | `OutboxAdmin` ([ADR-0019](../adr/0019-admin-and-retention-surface.md)): list by status (keyset pagination), archive lookup, re-enable, purge, replay-from-archive ([ADR-0033](../adr/0033-archive-dedup-key-and-replay-from-archive.md)). Takes the same `MetricsSnapshotCache` as the store and invalidates it after a mutation that changed rows. |
+| `PostgresRelayStore` | Optional `RelayStore` for binding and time searches, archive locks and republish receipts ([ADR-0040](../adr/0040-stream-relay-admin.md)). |
+| `PostgresRelayJobStore` | Bulk selections and commands, row locking, rate limits, delivery outcomes and cleanup ([ADR-0041](../adr/0041-rate-limited-relay-jobs.md)). |
+| `PostgresOutboxAdmin` | `OutboxAdmin` and `DisabledRetention` ([ADR-0019](../adr/0019-admin-and-retention-surface.md)) support listing by status (keyset pagination), archive lookup, re-enable, purge, automatic disabled cleanup and [replay from archive](../adr/0033-archive-dedup-key-and-replay-from-archive.md). Shares the store's `MetricsSnapshotCache` and invalidates it after live rows change. |
 | `PostgresStorageProperties` | Plain record (`schema`, `tablePrefix`, `archiveEnabled`, `metricsCacheTtl`); `defaults()` = `event_outboxer` / `""` / `false` / `30s`. No Spring annotations. |
-| `SchemaResolver` | Builds fully-qualified table names once (`<schema>.<prefix>events`, `…workers`, `…event_archive`). |
+| `SchemaResolver` | Builds fully-qualified table names once (`<schema>.<prefix>events`, `…workers`, `…event_archive`, `…relay_requests`, `…relay_jobs`, `…relay_job_items`). |
 
 Classes under `…storage.postgres.internal` (`OutboxJdbcRunner`,
 `JsonbHandler`, `FlatMapJson`, `EventRows` — the column lists and row
@@ -101,8 +103,8 @@ them (ADR-0028):
 
 | Location | Contents | Applied by the starter? |
 |---|---|---|
-| `event-outboxer/migration/core` | V001 (`events`, `workers`), V003 (admin index), V004 (dedup key + sweep index), V006 (payload format) | always |
-| `event-outboxer/migration/archive` | V002, V007, V008, V009, V010 (`event_archive`) | always (`storage.archive-enabled` only governs runtime) |
+| `event-outboxer/migration/core` | V001 (`events`, `workers`), V003 (admin index), V004 (dedup key + sweep index), V006 (payload format), V011 (live relay search), V013 (live bulk copy search), V015 (`disabled_at` and trigger), V016 (disabled retention indexes) | always |
+| `event-outboxer/migration/archive` | V002, V007, V008, V009, V010 (`event_archive`), V012 (archive relay search and `relay_requests`), V014 (archived bulk copy search, `relay_jobs`, `relay_job_items`) | always (`storage.archive-enabled` only governs runtime) |
 | `event-outboxer/migration/lock` | V005 (`entity_locks`) | when [`event-outboxer-lock-postgres-lease`](event-outboxer-lock-postgres-lease.md) is on the classpath |
 | `db/changelog/outbox/{core,archive}/changelog.xml` | Liquibase changelogs delegating to the same SQL files | no — for `event-outboxer.flyway.enabled=false` setups |
 
@@ -112,7 +114,10 @@ locations with its own history table inside `storage.schema` (see
 [`event-outboxer.flyway.*`](../CONFIGURATION.md#event-outboxerflyway)).
 
 Follow the [0.11 upgrade procedure](../STORAGE.md#upgrading-an-archive-to-011)
-before replaying archived rows with unknown versions.
+before replaying archived rows with unknown versions. Plan the
+[V011–V014 index builds](../STORAGE.md#relay-administration-rollout)
+and [V015–V016 disabled retention rollout](../STORAGE.md#disabled-retention-rollout)
+before deployment, even when these features are off.
 
 ## When to use it
 

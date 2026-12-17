@@ -80,7 +80,7 @@ class OutboxFlywayUpgradeIT {
         // What a ≤ 0.4.0 deployment left behind: the outbox migrations that shipped back then
         // (V001…V007) recorded in the application's own history table, tables present in
         // event_outboxer. target=7 freezes the fixture there — everything the running jar adds on
-        // top (V008–V010) must be left for the upgrade to apply.
+        // top (V008–V016) must be left for the upgrade to apply.
         Flyway.configure()
                 .dataSource(dataSource)
                 .locations(
@@ -127,7 +127,7 @@ class OutboxFlywayUpgradeIT {
                                 POSTGRES.getPassword())
                         .initSql("SET ROLE schema_owner")
                         .load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(10);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(16);
     }
 
     @Test
@@ -161,7 +161,7 @@ class OutboxFlywayUpgradeIT {
             assertThat(st.executeUpdate(upgrade)).isEqualTo(9);
             assertThat(st.executeUpdate(upgrade)).isZero();
         }
-        assertThat(current.migrate().migrationsExecuted).isOne();
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(7);
         current.validate();
 
         // The pre-coalescing V004, application migrations, failed attempts and baselines
@@ -195,6 +195,9 @@ class OutboxFlywayUpgradeIT {
                     INSERT INTO replay_outbox.workers (worker_id, host) VALUES ('old', 'test');
                     INSERT INTO replay_outbox.events (id, event_type, payload, payload_class, status)
                     VALUES (gen_random_uuid(), 'A', '{}', 'Json', 'PENDING');
+                    INSERT INTO replay_outbox.events
+                        (id, event_type, payload, payload_class, status, created_at, run_at)
+                    VALUES (gen_random_uuid(), 'FAILED', '{}', 'Json', 'DISABLED', '2000-01-01', '2001-01-01');
                     INSERT INTO replay_outbox.event_archive
                         (id, event_type, payload, payload_class, priority, attempts, created_at, run_at, archived_by)
                     VALUES (gen_random_uuid(), 'A', '{}', 'Json', 0, 1, now(), now(), 'old');
@@ -210,7 +213,19 @@ class OutboxFlywayUpgradeIT {
                                 SELECT payload_format FROM replay_outbox.events
                                 UNION ALL SELECT payload_format FROM replay_outbox.event_archive
                                 """))
-                .containsExactly("jackson-json", "jackson-json");
+                .containsExactly("jackson-json", "jackson-json", "jackson-json");
+        assertThat(
+                        OutboxFlywayIT.strings(
+                                dataSource,
+                                """
+                                SELECT event_type FROM replay_outbox.events
+                                WHERE (status = 'PENDING' AND disabled_at IS NULL)
+                                   OR (status = 'DISABLED' AND run_at = '2001-01-01'
+                                        AND disabled_at BETWEEN (SELECT started_at FROM replay_outbox.workers WHERE worker_id = 'old')
+                                                            AND clock_timestamp())
+                                ORDER BY event_type
+                                """))
+                .containsExactly("A", "FAILED");
         try (var conn = dataSource.getConnection();
                 var st = conn.createStatement()) {
             st.execute(
@@ -222,6 +237,11 @@ class OutboxFlywayUpgradeIT {
                         (id, event_type, payload_binary, payload_format, payload_class, priority,
                          attempts, created_at, run_at, archived_by, version, dedup_key)
                     VALUES (gen_random_uuid(), 'B', 'bytes', 'protobuf', 'Bytes', 0, 3, now(), now(), 'old', 17, 'key');
+                    INSERT INTO replay_outbox.relay_jobs
+                        (id,binding,requested_from,requested_until,json_value,scan_until,rate,selected,inspected)
+                    VALUES (gen_random_uuid(),'orders','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',false,now(),50,1,1);
+                    INSERT INTO replay_outbox.relay_job_items (job_id,source_id,archived_at)
+                    SELECT id,gen_random_uuid(),now() FROM replay_outbox.relay_jobs;
                     """);
         }
 
@@ -233,7 +253,7 @@ class OutboxFlywayUpgradeIT {
         // history table would only check the recorded checksums.
         var replay =
                 config.table("replay_history").baselineOnMigrate(true).baselineVersion("0").load();
-        assertThat(replay.migrate().migrationsExecuted).isEqualTo(10);
+        assertThat(replay.migrate().migrationsExecuted).isEqualTo(16);
         assertThat(snapshot()).isEqualTo(original);
         for (String lane : List.of("core", "archive", "lock")) {
             try (var conn = dataSource.getConnection();
@@ -250,7 +270,7 @@ class OutboxFlywayUpgradeIT {
         assertThat(
                         OutboxFlywayIT.strings(
                                 dataSource, "SELECT count(*) FROM public.databasechangelog"))
-                .containsExactly("10");
+                .containsExactly("16");
         assertThat(snapshot()).isEqualTo(original);
     }
 
@@ -262,13 +282,21 @@ class OutboxFlywayUpgradeIT {
                 UNION ALL SELECT to_jsonb(a)::text FROM replay_outbox.event_archive a
                 UNION ALL SELECT to_jsonb(l)::text FROM replay_outbox.entity_locks l
                 UNION ALL SELECT to_jsonb(w)::text FROM replay_outbox.workers w
+                UNION ALL SELECT to_jsonb(j)::text FROM replay_outbox.relay_jobs j
+                UNION ALL SELECT to_jsonb(i)::text FROM replay_outbox.relay_job_items i
+                UNION ALL SELECT 'func:' || xmin::text FROM pg_proc
+                    WHERE oid = 'replay_outbox.set_event_disabled_at()'::regprocedure
+                UNION ALL SELECT 'trigger:' || xmin::text FROM pg_trigger
+                    WHERE tgrelid = 'replay_outbox.events'::regclass AND tgname = 'events_set_disabled_at'
                 UNION ALL SELECT conname || ':' || oid FROM pg_constraint
                     WHERE connamespace = 'replay_outbox'::regnamespace
                       AND conrelid IN ('replay_outbox.events'::regclass, 'replay_outbox.event_archive'::regclass,
-                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass)
+                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass,
+                                       'replay_outbox.relay_jobs'::regclass,'replay_outbox.relay_job_items'::regclass)
                 UNION ALL SELECT indexrelid::text FROM pg_index
                     WHERE indrelid IN ('replay_outbox.events'::regclass, 'replay_outbox.event_archive'::regclass,
-                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass)
+                                       'replay_outbox.entity_locks'::regclass, 'replay_outbox.workers'::regclass,
+                                       'replay_outbox.relay_jobs'::regclass,'replay_outbox.relay_job_items'::regclass)
                 ORDER BY 1
                 """);
     }
@@ -314,7 +342,13 @@ class OutboxFlywayUpgradeIT {
                                             // BASELINE row carries the configured property value.
                                             Map.of("version", "008", "type", "SQL"),
                                             Map.of("version", "009", "type", "SQL"),
-                                            Map.of("version", "010", "type", "SQL"));
+                                            Map.of("version", "010", "type", "SQL"),
+                                            Map.of("version", "011", "type", "SQL"),
+                                            Map.of("version", "012", "type", "SQL"),
+                                            Map.of("version", "013", "type", "SQL"),
+                                            Map.of("version", "014", "type", "SQL"),
+                                            Map.of("version", "015", "type", "SQL"),
+                                            Map.of("version", "016", "type", "SQL"));
                             // The whole point of the recipe: the migration the running jar needs
                             // is applied on top of the baseline, not hidden by it.
                             assertThat(archiveColumns()).contains("dedup_key", "version");
@@ -323,7 +357,7 @@ class OutboxFlywayUpgradeIT {
         runner.run(
                 ctx -> {
                     assertThat(ctx).hasNotFailed();
-                    assertThat(history()).hasSize(4);
+                    assertThat(history()).hasSize(10);
                 });
     }
 

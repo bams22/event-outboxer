@@ -683,6 +683,30 @@ public final class PostgresEventStore implements EventStore {
         }
     }
 
+    /**
+     * Use this store's exact tables and connections for relay administration. The transaction
+     * boundary must bind the same supplier that the publisher uses to insert each copy.
+     */
+    public PostgresRelayStore relayStore(ConnectionSupplier transactionConnections) {
+        requireSharedConnections(transactionConnections);
+        return new PostgresRelayStore(connections, properties);
+    }
+
+    /**
+     * Bind bulk job checkpoints to the same connection that inserts their copies.
+     */
+    public PostgresRelayJobStore relayJobStore(ConnectionSupplier transactionConnections) {
+        requireSharedConnections(transactionConnections);
+        return new PostgresRelayJobStore(connections, properties);
+    }
+
+    private void requireSharedConnections(ConnectionSupplier transactionConnections) {
+        if (connections != transactionConnections) {
+            throw new IllegalStateException(
+                    "Relay administration and PostgresEventStore must share a ConnectionSupplier");
+        }
+    }
+
     boolean sharesWorkers(ConnectionSupplier supplier, SchemaResolver schema) {
         return connections == supplier && tables.workers().equals(schema.workers());
     }

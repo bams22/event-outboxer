@@ -71,16 +71,12 @@ next claim gets version 5. Only rows with an unknown version start at
 zero. See the [upgrade procedure](../STORAGE.md#upgrading-an-archive-to-011)
 before replaying any such row.
 
-`created_at` is deliberately *not* preserved. It is the column the whole
-operational surface ages rows by — `purgeDisabled` (retention has no
-"disabled at" column, ADR-0019), `reenableAll(type, createdBefore, …)`
-and `findByStatus`'s `(created_at, id) DESC` keyset. Carrying a
-year-old publish time back into the hot table would make the replay
-immediately eligible for the next retention sweep — the operator would
-lose a failed replay before being able to inspect it — and would bury it
-on the last admin page. The replay is a new delivery lifecycle, so it
-gets a new clock; the original publish time remains readable in the
-archive right up to the moment the row is moved.
+Replay starts a new delivery lifecycle. Resetting `created_at` places
+the event among recent rows for `findByStatus` and keeps it outside
+manual `purgeDisabled` and `reenableAll` filters for old events. The
+original publish time remains readable in the archive until the move.
+From 0.11, [automatic retention](0019-admin-and-retention-surface.md)
+starts only if the replay enters `DISABLED`, using its new `disabled_at`.
 
 ### 3. Single-statement, insert-first CTE
 
@@ -232,3 +228,9 @@ SELECT (SELECT count(*) FROM src)     AS found,
   what makes re-execution legal by contract.
 - [ADR-0028](0028-starter-managed-flyway-instance.md) — how archive
   migrations reach databases.
+
+## Amendment for 0.11.0
+
+PostgreSQL excludes `outboxer-stream-relay-bulk` from replay by ID
+and by type. These copies belong to a [rate-limited job](0041-rate-limited-relay-jobs.md).
+An operator can select the original again to request another delivery.

@@ -43,6 +43,9 @@ import org.jspecify.annotations.Nullable;
  * @param lastFailReason human-readable description of the most recent failure; nullable
  * @param traceContext W3C trace/baggage context; never null (empty map allowed)
  * @param version optimistic-concurrency version of the row at the time of read
+ * @param dedupKey optional key used for publish-time deduplication
+ * @param disabledAt time of the current transition to {@code DISABLED}, null for active events
+ *     and for adapters without a recorded timestamp
  */
 @Builder
 public record Event(
@@ -61,7 +64,48 @@ public record Event(
         @Nullable String lastFailReason,
         Map<String, String> traceContext,
         long version,
-        @Nullable String dedupKey) {
+        @Nullable String dedupKey,
+        @Nullable Instant disabledAt) {
+
+    /**
+     * Preserves the constructor used by adapters that do not track the disabling time.
+     */
+    public Event(
+            UUID id,
+            String eventType,
+            SerializedPayload payload,
+            String payloadFormat,
+            String payloadClass,
+            short priority,
+            int attempts,
+            EventStatus status,
+            Instant createdAt,
+            Instant runAt,
+            @Nullable WorkerId claimedBy,
+            @Nullable Instant claimedAt,
+            @Nullable String lastFailReason,
+            Map<String, String> traceContext,
+            long version,
+            @Nullable String dedupKey) {
+        this(
+                id,
+                eventType,
+                payload,
+                payloadFormat,
+                payloadClass,
+                priority,
+                attempts,
+                status,
+                createdAt,
+                runAt,
+                claimedBy,
+                claimedAt,
+                lastFailReason,
+                traceContext,
+                version,
+                dedupKey,
+                null);
+    }
 
     public Event {
         Objects.requireNonNull(id, "id must not be null");

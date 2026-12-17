@@ -57,6 +57,7 @@ class ArchiveMigrationIT {
 
         config.target(MigrationVersion.LATEST).load().migrate();
         assertNullableArchiveVersion(schema);
+        assertRelayObjects(schema);
         var properties =
                 PostgresStorageProperties.defaults().toBuilder()
                         .schema(schema)
@@ -87,6 +88,33 @@ class ArchiveMigrationIT {
             }
         }
         assertNullableArchiveVersion(schema);
+        assertRelayObjects(schema);
+    }
+
+    private static void assertRelayObjects(String schema) throws SQLException {
+        try (Connection conn = PostgresTestEnvironment.dataSource().getConnection();
+                var query = conn.prepareStatement("SELECT to_regclass(?)")) {
+            for (String name :
+                    new String[] {
+                        "idx_events_relay_binding",
+                        "idx_archive_relay_binding",
+                        "relay_requests",
+                        "idx_relay_requests_created_at",
+                        "idx_events_bulk_relay_binding",
+                        "idx_archive_bulk_relay_binding",
+                        "relay_jobs",
+                        "relay_job_items",
+                        "uq_relay_jobs_active_binding",
+                        "idx_relay_job_items_outstanding",
+                        "idx_relay_job_items_by_status"
+                    }) {
+                query.setString(1, schema + "." + name);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).as("%s.%s", schema, name).isNotNull();
+                }
+            }
+        }
     }
 
     private static void assertNullableArchiveVersion(String schema) throws SQLException {

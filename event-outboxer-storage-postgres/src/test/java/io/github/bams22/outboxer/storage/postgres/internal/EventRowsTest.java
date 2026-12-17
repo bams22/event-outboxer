@@ -61,7 +61,7 @@ class EventRowsTest {
         assertThat(columnsOf(EventRows.IMMUTABLE_COLUMNS))
                 .as("columns set at publish and never updated")
                 .hasSize(9);
-        assertThat(columnsOf(EventRows.EVENT_COLUMNS)).as("every events column").hasSize(17);
+        assertThat(columnsOf(EventRows.EVENT_COLUMNS)).as("every events column").hasSize(18);
         assertThat(columnsOf(EventRows.ARCHIVE_COPY_COLUMNS))
                 .as("the part of an events row the archive keeps")
                 .hasSize(14);

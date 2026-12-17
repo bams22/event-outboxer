@@ -25,6 +25,10 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>event-outboxer-api</artifactId>
         </dependency>
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>event-outboxer-spi</artifactId>
+        </dependency>
         <!--
             Hard dependency by design (ADR-0032): the StreamEnvelope event is a
             POJO record and can only be stored through the jackson-json write
@@ -77,6 +81,36 @@
         </dependency>
 
         <!-- test -->
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>event-outboxer-storage-postgres</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>event-outboxer-spring-boot-starter</artifactId>
@@ -133,7 +167,7 @@
 
             <!--
                 Surface modules must not ship a dependency on event-outboxer-core:
-                they are wired through -api only (CLAUDE.md invariant 2, ADR-0032).
+                they are wired through -api and -spi (CLAUDE.md invariant 2, ADR-0032).
                 Unlike the admin modules the ban is scope-qualified, because the
                 end-to-end test deliberately runs the full engine via the starter
                 (test scope) — only the compile/runtime/provided scopes that reach

@@ -14,13 +14,13 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Keyset cursor over the archive for {@link OutboxAdmin#replayAllFromArchive}: the {@code
- * (archivedAt, id)} of the last archive row the previous batch <em>considered</em> — replayed,
- * coalesced or skipped alike (ADR-0033).
+ * Keyset cursor over the archive. {@link OutboxAdmin#findArchived} pages newest first, while
+ * {@link OutboxAdmin#replayAllFromArchive} walks oldest first and includes skipped rows when
+ * advancing its cursor (ADR-0033). Only resume the operation that produced the cursor.
  *
  * <p>Separate from {@link AdminCursor} because the sort key is different: {@code AdminCursor} pages
  * the hot table by {@code (created_at, id)} descending, this one walks the archive by {@code
- * (archived_at, id)} ascending. The pair, not the instant alone, is what makes the walk exact —
+ * (archived_at, id)}. The pair, not the instant alone, is what makes the walk exact —
  * archive rows can share an {@code archived_at}, and a cursor on the timestamp alone would skip
  * whichever tied row the previous batch's {@code LIMIT} cut off.
  *

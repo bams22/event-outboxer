@@ -66,9 +66,17 @@ latency is milliseconds regardless of poll intervals
 `HandlerDispatcher` processes one claimed event end-to-end: resolve
 handler → deserialize (routed by the `payload_format` stored at
 publish time, [ADR-0025](../adr/0025-binary-capable-serializer-spi-and-payload-format.md))
-→ acquire the optional entity lock → invoke the handler → route the
-`EventOutcome` to a finalize call and listener notifications. Key
-collaborators:
+→ acquire the optional entity lock → check admission if requested →
+invoke the handler → route the `EventOutcome` to a finalize call and
+listener notifications.
+
+A handler implementing `DispatchGate` can defer the claim without
+spending an attempt, finish a confirmed event without sending it again
+or reject a dispatch. [Bulk relay jobs](../adr/0041-rate-limited-relay-jobs.md)
+use this hook to check a shared rate limit before every send. The core
+has no dependency on a relay module or a specific storage adapter.
+
+The dispatcher works with the following components.
 
 - **`InFlightRegistry`** — in-memory registry of events being
   processed; the bracket covers the *whole* dispatch (deserialization
@@ -149,7 +157,7 @@ One shared 3-thread `ScheduledExecutorService`
 | `WatchdogTask` | 10s | force-reclaim in-flight events past `handler-max-runtime` |
 | `StaleClaimSweeperTask` | 5m | fleet-wide sweep of long-`PROCESSING` rows invisible to the two above |
 | `EngineHealthCheckTask` | 10s | detect a dead poller thread → `markCrashed` + `onEngineCrashed` |
-| `RetentionTask` | 1h | opt-in archive / `DISABLED` purge via `OutboxAdmin` ([ADR-0019](../adr/0019-admin-and-retention-surface.md)) |
+| `RetentionTask` | 1h | opt-in cleanup of the archive via `OutboxAdmin` and `DISABLED` events via `DisabledRetention` ([ADR-0019](../adr/0019-admin-and-retention-surface.md)) |
 
 Together with the shutdown-time `releaseClaimed`, these form the
 at-least-once safety net: no event can stay stuck in `PROCESSING`
@@ -168,8 +176,11 @@ constructor — a bad value fails fast at assembly time:
   cadences, `shutdownTimeout`, stale-claim knobs.
 - **`DispatcherConfig`** — unknown-handler policy, contention retry
   delays, finalize batching.
-- **`RetentionConfig`** — both thresholds default to off; deleting
-  data is never a surprise default.
+- **`RetentionConfig`** — archive and disabled cleanup default to off.
+  `disabledOlderThanPerType` takes `Duration` values by exact event type.
+  `Duration.ZERO` in this map exempts a type. Unlisted types use
+  `disabledOlderThan` if set. The admin adapter must implement
+  `DisabledRetention` when disabled cleanup is enabled.
 
 The full knob-by-knob reference (defaults, invariants) is in
 [CONFIGURATION.md](../CONFIGURATION.md) — every YAML property maps
@@ -253,7 +264,11 @@ new OutboxEngineBuilder()
     .clock(clock)                               // default: Clock.system()
     .admin(outboxAdmin)                         // required for retention
     .retention(RetentionConfig.builder()
-        .archiveOlderThan(Duration.ofDays(30)).build())
+        .archiveOlderThan(Duration.ofDays(30))
+        .disabledOlderThanPerType(Map.of("SEND_EMAIL", Duration.ofDays(7)))
+        .batchSize(1000)
+        .interval(Duration.ofHours(1))
+        .build())
     .writeSerializerOverride("ORDER_CREATED", protobufSerializer)
     .build();
 ```

@@ -12,7 +12,15 @@ package io.github.bams22.outboxer.relay.stream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.serializer.jackson.JacksonObjectMapperFactory;
+import io.github.bams22.outboxer.spi.EventSerializer;
+import io.github.bams22.outboxer.spi.EventSerializerRegistry;
+import io.github.bams22.outboxer.spi.RelayAdmin;
+import io.github.bams22.outboxer.spi.RelayJobStore;
+import io.github.bams22.outboxer.spi.RelayJobs;
+import io.github.bams22.outboxer.spi.RelayStore;
+import io.github.bams22.outboxer.spi.RelayTransaction;
 import java.util.Map;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,8 +35,10 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.messaging.Message;
 
 /**
  * Self-wiring auto-configuration of the Spring Cloud Stream relay (ADR-0032) — the module ships its
@@ -115,7 +125,7 @@ public class StreamRelayAutoConfiguration {
             StreamBridge bridge,
             StreamRelayProperties properties,
             org.springframework.core.env.Environment environment) {
-        var bindings = java.util.Set.copyOf(properties.getAcknowledgedBindings());
+        var bindings = Set.copyOf(properties.getAcknowledgedBindings());
         if (bindings.isEmpty()) {
             throw new IllegalStateException(
                     "Configure event-outboxer.relay.stream.acknowledged-bindings with synchronous"
@@ -144,7 +154,7 @@ public class StreamRelayAutoConfiguration {
             // silently weaken the delivery contract. Named binder environments / Kafka transactions
             // need a dedicated adapter because they use different effective producer properties.
             String acks = environment.getProperty(prefix + "configuration.acks", "");
-            if (!java.util.Set.of("all", "-1", "1").contains(acks)) {
+            if (!Set.of("all", "-1", "1").contains(acks)) {
                 throw new IllegalStateException(
                         "Relay binding '"
                                 + binding
@@ -171,12 +181,7 @@ public class StreamRelayAutoConfiguration {
                                 + " AcknowledgedStreamSender bean that awaits delivery/commit");
             }
         }
-        return (binding, message) -> {
-            if (!bindings.contains(binding))
-                throw new IllegalArgumentException(
-                        "Relay binding is not configured for acknowledged delivery: " + binding);
-            return bridge.send(binding, message);
-        };
+        return new KafkaSender(bridge, bindings);
     }
 
     @Bean
@@ -203,5 +208,168 @@ public class StreamRelayAutoConfiguration {
                 .encoder(encoder)
                 .defaultContentType(properties.getDefaultContentType())
                 .build();
+    }
+
+    /**
+     * Expose relay administration only after explicit opt-in and with the regular relay wired.
+     */
+    @Bean
+    @ConditionalOnProperty(
+            prefix = "event-outboxer.relay.stream.admin",
+            name = "enabled",
+            havingValue = "true")
+    @ConditionalOnMissingBean(RelayAdmin.class)
+    public RelayAdmin outboxRelayAdmin(
+            RelayStore store,
+            RelayTransaction transaction,
+            StreamOutboxPublisher publisher,
+            OutboxEventPublisher eventPublisher,
+            StreamRelayEventHandler handler,
+            @Qualifier("outboxRelaySerializerRegistry")
+                    ObjectProvider<EventSerializerRegistry> resolved,
+            ObjectProvider<EventSerializer> serializers) {
+        validatePublisher(publisher, eventPublisher, handler);
+        return DefaultRelayAdmin.builder()
+                .store(store)
+                .transaction(transaction)
+                .publisher(publisher)
+                .serializers(readers(resolved, serializers))
+                .routes(binding -> route(handler, binding))
+                .build();
+    }
+
+    private static DefaultStreamOutboxPublisher validatePublisher(
+            StreamOutboxPublisher publisher,
+            OutboxEventPublisher eventPublisher,
+            StreamRelayEventHandler handler) {
+        if (!(publisher instanceof DefaultStreamOutboxPublisher relay)
+                || !relay.publishesThrough(eventPublisher)) {
+            throw new IllegalStateException(
+                    "A custom StreamOutboxPublisher requires a matching RelayAdmin");
+        }
+        if (handler.keyShadowsIdentity()) {
+            throw new IllegalStateException(
+                    "event-outboxer.relay.stream.message-key-header cannot use a reserved relay ID"
+                            + " header");
+        }
+        return relay;
+    }
+
+    private static RelayAdmin.Route route(StreamRelayEventHandler handler, String binding) {
+        return handler.acknowledgedSender() instanceof KafkaSender kafka
+                ? kafka.route(binding)
+                : RelayAdmin.Route.UNVERIFIED;
+    }
+
+    private static EventSerializerRegistry readers(
+            ObjectProvider<EventSerializerRegistry> resolved,
+            ObjectProvider<EventSerializer> serializers) {
+        return resolved.getIfAvailable(
+                () -> EventSerializerRegistry.of(serializers.orderedStream().toList()));
+    }
+
+    /**
+     * Workers can process confirmed batches without enabling either HTTP surface.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(
+            prefix = "event-outboxer.relay.stream.bulk",
+            name = "enabled",
+            havingValue = "true")
+    static class BulkConfiguration {
+
+        @Bean
+        RelayArchive outboxRelayArchive(
+                RelayStore store,
+                StreamRelayEventHandler handler,
+                @Qualifier("outboxRelaySerializerRegistry")
+                        ObjectProvider<EventSerializerRegistry> resolved,
+                ObjectProvider<EventSerializer> serializers,
+                StreamRelayProperties properties) {
+            properties.getBulk().validate();
+            return new RelayArchive(
+                    store, readers(resolved, serializers), binding -> route(handler, binding));
+        }
+
+        @Bean
+        BulkRelayHandler outboxBulkRelayHandler(
+                StreamRelayEventHandler handler,
+                RelayJobStore jobs,
+                RelayJobStore.Transaction transactions,
+                StreamRelayProperties properties) {
+            return BulkRelayHandler.builder()
+                    .relay(handler)
+                    .jobs(jobs)
+                    .transactions(transactions)
+                    .maxRate(properties.getBulk().getMaxRate())
+                    .build();
+        }
+
+        @Bean
+        @ConditionalOnProperty(
+                prefix = "event-outboxer",
+                name = "publish-only",
+                havingValue = "false",
+                matchIfMissing = true)
+        RelayJobScheduler outboxRelayJobScheduler(
+                RelayJobStore jobs,
+                RelayJobStore.Transaction transactions,
+                RelayArchive archive,
+                StreamOutboxPublisher publisher,
+                OutboxEventPublisher eventPublisher,
+                StreamRelayEventHandler handler,
+                StreamRelayProperties properties) {
+            return new RelayJobScheduler(
+                    BulkRelayWorker.builder()
+                            .jobs(jobs)
+                            .transactions(transactions)
+                            .archive(archive)
+                            .publisher(validatePublisher(publisher, eventPublisher, handler))
+                            .maxRate(properties.getBulk().getMaxRate())
+                            .build());
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(RelayJobs.class)
+        @ConditionalOnProperty(
+                prefix = "event-outboxer.relay.stream.admin",
+                name = "enabled",
+                havingValue = "true")
+        RelayJobs outboxRelayJobs(
+                RelayJobStore jobs,
+                RelayJobStore.Transaction transactions,
+                RelayArchive archive,
+                StreamRelayProperties properties) {
+            return DefaultRelayJobs.builder()
+                    .store(jobs)
+                    .transactions(transactions)
+                    .archive(archive)
+                    .limits(properties.getBulk())
+                    .build();
+        }
+    }
+
+    /**
+     * Built-in acknowledged sender backed by the verified Kafka configuration.
+     *
+     * @param bridge bridge used for synchronous sends
+     * @param bindings outputs verified at startup
+     */
+    private record KafkaSender(StreamBridge bridge, Set<String> bindings)
+            implements AcknowledgedStreamSender {
+        @Override
+        public boolean sendAndAwait(String binding, Message<?> message) {
+            if (route(binding) == RelayAdmin.Route.DISALLOWED) {
+                throw new IllegalArgumentException(
+                        "Relay binding is not configured for acknowledged delivery: " + binding);
+            }
+            return bridge.send(binding, message);
+        }
+
+        private RelayAdmin.Route route(String binding) {
+            return bindings.contains(binding)
+                    ? RelayAdmin.Route.ALLOWED
+                    : RelayAdmin.Route.DISALLOWED;
+        }
     }
 }
