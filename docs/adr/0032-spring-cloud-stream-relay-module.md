@@ -276,3 +276,16 @@ Revisit if a binder-neutral "await ack" hook appears upstream.
 ## Amendment — 2026-10-31
 
 The handler requires AcknowledgedStreamSender; the standard Kafka adapter validates explicitly allowed synchronous bindings and nonzero acknowledgement configuration. Other configurations provide a confirming adapter. Each attempt carries the stable outboxer_eventId header. Relay coalescing keys include the binding scope. See the module migration guide for the breaking builder/configuration change.
+
+## Amendment — 2026-12-16
+
+[ADR-0040](0040-stream-relay-admin.md) adds an optional `RelayAdmin`
+implementation and a direct dependency on `event-outboxer-spi`. The
+starter supplies storage and transaction ports for PostgreSQL. The
+relay retains ownership of envelope decoding and the sender's binding
+checks. Its ordinary activation leaves administration disabled.
+
+Normal publications and manually selected copies share
+`outboxer-stream-relay`. [ADR-0041](0041-rate-limited-relay-jobs.md)
+reserves `outboxer-stream-relay-bulk` for rate-limited archive jobs.
+Both use the same envelope, sender and business-key lock.

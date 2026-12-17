@@ -22,11 +22,11 @@ Events end up `DISABLED` (retries exhausted, poison payloads) and, with
 the archive enabled, successful events accumulate in
 `event_outboxer.event_archive`. Operators need to look at them,
 re-enable them after deploying a fix, and clean them up — without
-hand-written SQL against library tables. This module is the
-management-port surface for that; a functionally equivalent
-application-port surface exists as
-[`event-outboxer-admin-rest`](event-outboxer-admin-rest.md) for setups
-where Actuator is not exposed.
+hand-written SQL against library tables. This module exposes these
+operations on the management port. On the application port,
+[`event-outboxer-admin-rest`](event-outboxer-admin-rest.md) also offers
+queue totals, worker status and archive browsing. The
+[admin UI](event-outboxer-admin-ui.md) works independently of Actuator.
 
 ## What it does
 
@@ -48,6 +48,10 @@ Event payloads appear as `payload` (text formats, verbatim JSON) or
 The pagination `cursor` is opaque (`<iso-instant>_<uuid>`); pass back
 `nextCursor` until it is `null`.
 
+For active rows, `disabledAt` gives the start of the current `DISABLED`
+period when available. Manual purge with `target=disabled` uses the
+event's creation time and ignores automatic retention settings.
+
 The endpoint activates only when `OutboxAdmin` and `EventStore` beans
 exist — with the PostgreSQL adapter the starter wires
 `PostgresOutboxAdmin` automatically. Note the in-memory adapter has no
@@ -62,10 +66,8 @@ reports `NOT_FOUND` / zero counts.
 - Prefer [admin-rest](event-outboxer-admin-rest.md) when Actuator is
   not exposed and you need the surface on the application port with an
   authority-based guard.
-- For *automatic* cleanup on a schedule, you don't need either module —
-  configure `event-outboxer.retention.*`
-  ([CONFIGURATION.md](../CONFIGURATION.md#event-outboxerretention)),
-  which runs over the same `OutboxAdmin` port inside the engine.
+- The engine can run [automatic cleanup](../CONFIGURATION.md#event-outboxerretention)
+  independently of HTTP administration.
 
 ## How to configure it
 

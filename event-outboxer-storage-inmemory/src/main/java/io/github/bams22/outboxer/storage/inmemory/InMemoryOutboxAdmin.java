@@ -13,6 +13,8 @@ import io.github.bams22.outboxer.domain.ArchivedEvent;
 import io.github.bams22.outboxer.domain.Event;
 import io.github.bams22.outboxer.domain.EventStatus;
 import io.github.bams22.outboxer.spi.AdminCursor;
+import io.github.bams22.outboxer.spi.DisabledRetention;
+import io.github.bams22.outboxer.spi.DisabledRetentionPolicy;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore.EventRow;
 import java.time.Instant;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -30,9 +33,11 @@ import org.jspecify.annotations.Nullable;
  * #purgeArchive} is a no-op and the replay operations are inherited from {@link OutboxAdmin}'s
  * archive-less defaults.
  */
-public final class InMemoryOutboxAdmin implements OutboxAdmin {
+public final class InMemoryOutboxAdmin implements OutboxAdmin, DisabledRetention {
 
-    /** Newest first; ties broken by id so keyset pagination is total and stable. */
+    /**
+     * Newest first; ties broken by id so keyset pagination is total and stable.
+     */
     private static final Comparator<Event> PAGE_ORDER =
             Comparator.comparing(Event::createdAt).thenComparing(Event::id).reversed();
 
@@ -87,7 +92,7 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
             return false;
         }
         synchronized (row) {
-            if (row.status != EventStatus.DISABLED) {
+            if (row.status != EventStatus.DISABLED || store.rows().get(id) != row) {
                 return false;
             }
             reenableLocked(row);
@@ -106,6 +111,7 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
             }
             synchronized (row) {
                 if (row.status == EventStatus.DISABLED
+                        && store.rows().get(row.id) == row
                         && row.eventType.equals(eventType)
                         && (createdBefore == null || row.createdAt.isBefore(createdBefore))) {
                     reenableLocked(row);
@@ -119,6 +125,25 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
     @Override
     public int purgeDisabled(@Nullable String eventType, Instant olderThan, int limit) {
         Objects.requireNonNull(olderThan, "olderThan must not be null");
+        return removeDisabled(
+                row ->
+                        (eventType == null || row.eventType.equals(eventType))
+                                && row.createdAt.isBefore(olderThan),
+                limit);
+    }
+
+    @Override
+    public Instant disabledRetentionTime(Instant engineTime) {
+        return store.clock().now();
+    }
+
+    @Override
+    public int purgeExpiredDisabled(DisabledRetentionPolicy policy, int limit) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        return removeDisabled(row -> policy.expired(row.eventType, row.disabledAt), limit);
+    }
+
+    private int removeDisabled(Predicate<EventRow> eligible, int limit) {
         requirePositive(limit);
         int purged = 0;
         for (EventRow row : store.rows().values()) {
@@ -127,9 +152,8 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
             }
             synchronized (row) {
                 if (row.status == EventStatus.DISABLED
-                        && (eventType == null || row.eventType.equals(eventType))
-                        && row.createdAt.isBefore(olderThan)) {
-                    store.rows().remove(row.id);
+                        && eligible.test(row)
+                        && store.rows().remove(row.id, row)) {
                     purged++;
                 }
             }
@@ -144,9 +168,12 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
         return 0;
     }
 
-    /** Must be called under {@code synchronized (row)} with status == DISABLED. */
+    /**
+     * Must be called under {@code synchronized (row)} with status == DISABLED.
+     */
     private void reenableLocked(EventRow row) {
         row.status = EventStatus.PENDING;
+        row.disabledAt = null;
         row.attempts = 0;
         row.claimedBy = null;
         row.claimedAt = null;
@@ -155,7 +182,9 @@ public final class InMemoryOutboxAdmin implements OutboxAdmin {
         row.runAt = store.clock().now();
     }
 
-    /** {@code true} when {@code e} comes strictly after the cursor in {@link #PAGE_ORDER}. */
+    /**
+     * {@code true} when {@code e} comes strictly after the cursor in {@link #PAGE_ORDER}.
+     */
     private static boolean isAfterCursor(Event e, AdminCursor after) {
         int byCreatedAt = e.createdAt().compareTo(after.createdAt());
         if (byCreatedAt != 0) {

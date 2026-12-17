@@ -69,7 +69,7 @@ public final class EventRows {
     public static final String EVENT_COLUMNS =
             IMMUTABLE_COLUMNS
                     + ", attempts, status, created_at, run_at, claimed_by, claimed_at,"
-                    + " last_fail_reason, version";
+                    + " last_fail_reason, version, disabled_at";
 
     /**
      * The part of an {@code events} row the archive keeps: {@link #IMMUTABLE_COLUMNS} plus the
@@ -123,6 +123,7 @@ public final class EventRows {
      */
     public static Event readEvent(ResultSet rs) throws SQLException {
         String claimedBy = rs.getString("claimed_by");
+        EventStatus status = EventStatus.valueOf(rs.getString("status"));
         return new Event(
                 (UUID) rs.getObject("id"),
                 rs.getString("event_type"),
@@ -131,7 +132,7 @@ public final class EventRows {
                 rs.getString("payload_class"),
                 rs.getShort("priority"),
                 rs.getInt("attempts"),
-                EventStatus.valueOf(rs.getString("status")),
+                status,
                 instant(rs.getTimestamp("created_at")),
                 instant(rs.getTimestamp("run_at")),
                 claimedBy == null ? null : new WorkerId(claimedBy),
@@ -139,7 +140,10 @@ public final class EventRows {
                 rs.getString("last_fail_reason"),
                 traceContext(rs.getString("trace_context")),
                 rs.getLong("version"),
-                rs.getString("dedup_key"));
+                rs.getString("dedup_key"),
+                status == EventStatus.DISABLED
+                        ? instantOrNull(rs.getTimestamp("disabled_at"))
+                        : null);
     }
 
     /**

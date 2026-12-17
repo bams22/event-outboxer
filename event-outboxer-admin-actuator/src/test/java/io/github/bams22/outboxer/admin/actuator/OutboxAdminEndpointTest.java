@@ -89,7 +89,9 @@ class OutboxAdminEndpointTest {
         Map<String, Object> first = endpoint.events(null, null, 3, null);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> firstPage = (List<Map<String, Object>>) first.get("events");
-        assertThat(firstPage).hasSize(3);
+        assertThat(firstPage)
+                .hasSize(3)
+                .allSatisfy(row -> assertThat(row.get("disabledAt")).isInstanceOf(String.class));
         assertThat(first.get("nextCursor")).isNotNull();
 
         Map<String, Object> second =
@@ -109,6 +111,9 @@ class OutboxAdminEndpointTest {
 
         assertThat(body).isNotNull();
         assertThat(body.get("status")).isEqualTo("DISABLED");
+        var disabledAt = store.findById(id).orElseThrow().disabledAt();
+        assertThat(disabledAt).isNotNull();
+        assertThat(body.get("disabledAt")).isEqualTo(disabledAt.toString());
         assertThat(endpoint.event(UUID.randomUUID().toString())).isNull();
     }
 
@@ -121,6 +126,7 @@ class OutboxAdminEndpointTest {
 
         assertThat(result.get("reenabled")).isEqualTo(true);
         assertThat(store.findById(id).orElseThrow().status()).isEqualTo(EventStatus.PENDING);
+        assertThat(endpoint.event(id.toString())).containsEntry("disabledAt", null);
     }
 
     @Test

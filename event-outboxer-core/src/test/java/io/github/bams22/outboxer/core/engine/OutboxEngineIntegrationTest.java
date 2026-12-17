@@ -28,6 +28,7 @@ import io.github.bams22.outboxer.api.track.AwaitResult;
 import io.github.bams22.outboxer.api.track.TrackedState;
 import io.github.bams22.outboxer.core.config.EventTypeConfig;
 import io.github.bams22.outboxer.core.config.MaintenanceConfig;
+import io.github.bams22.outboxer.core.config.RetentionConfig;
 import io.github.bams22.outboxer.core.publish.NoTransactionPolicy;
 import io.github.bams22.outboxer.core.publish.TransactionContext;
 import io.github.bams22.outboxer.core.support.ForwardingEventStore;
@@ -496,6 +497,14 @@ class OutboxEngineIntegrationTest {
 
         UUID id = engine.publisher().publish(EventType.of("ORDER", String.class), "payload");
         assertThat(store.findById(id)).isPresent();
+    }
+
+    @Test
+    void automaticDisabledRetentionRequiresAdminStorage() {
+        var config = new RetentionConfig(null, Duration.ofDays(30), 10, Duration.ofHours(1));
+        assertThatThrownBy(() -> fastEngine().publishOnly(true).retention(config).build())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("admin");
     }
 
     private OutboxEngineBuilder fastEngine() {

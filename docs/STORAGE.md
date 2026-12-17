@@ -7,10 +7,10 @@ migration layout.
 ## Contents
 
 1. [Overview](#overview)
-2. [Table `event_outboxer.events`](#table-outboxevents)
-3. [Table `event_outboxer.workers`](#table-outboxworkers)
-4. [Optional table `event_outboxer.event_archive`](#optional-table-outboxevent_archive)
-5. [Optional table `event_outboxer.entity_locks`](#optional-table-outboxentity_locks)
+2. [Table `event_outboxer.events`](#table-event_outboxerevents)
+3. [Table `event_outboxer.workers`](#table-event_outboxerworkers)
+4. [Optional table `event_outboxer.event_archive`](#optional-table-event_outboxerevent_archive)
+5. [Optional table `event_outboxer.entity_locks`](#optional-table-event_outboxerentity_locks)
 6. [Migrations (Flyway)](#migrations-flyway)
 7. [Key queries](#key-queries)
 8. [Operational recommendations](#operational-recommendations)
@@ -19,7 +19,7 @@ migration layout.
 
 ## Overview
 
-Two primary tables plus two optional:
+The core, archive and lock migrations manage these tables.
 
 - **`event_outboxer.events`** — active events. Mutated on publish / claim /
   finalize / reclaim.
@@ -27,6 +27,12 @@ Two primary tables plus two optional:
   start / heartbeat / graceful_stop / orphan reclaim.
 - **`event_outboxer.event_archive`** (opt-in writes) records finalized
   events and coalesced duplicates. Replay and retention remove rows.
+- **`event_outboxer.relay_requests`** stores receipts for
+  [Stream relay republishing](STREAM_RELAY_ADMIN.md). The archive
+  migrations create it alongside `event_archive`.
+- **`event_outboxer.relay_jobs`** and **`event_outboxer.relay_job_items`**
+  store [bulk jobs](STREAM_RELAY_ADMIN.md#bulk-jobs), the selected IDs
+  and their outcomes.
 - **`event_outboxer.entity_locks`** (opt-in, `lock.type=postgres-lease`) — lease rows
   of the entity locker (ADR-0022). One row per held (or recently
   expired) business-key lock.
@@ -60,6 +66,8 @@ CREATE TABLE IF NOT EXISTS event_outboxer.events (
     last_fail_reason TEXT,
     trace_context    JSONB,
     version          BIGINT       NOT NULL DEFAULT 0,
+    dedup_key        VARCHAR(256),
+    disabled_at      TIMESTAMPTZ,
 
     CONSTRAINT events_status_check
         CHECK (status IN ('PENDING', 'PROCESSING', 'DISABLED')),
@@ -124,8 +132,9 @@ microseconds.
 | `payload_format VARCHAR(64)` | Stable `EventSerializer.format()` id recorded at publish time; the dispatcher selects the deserializer by this value, which keeps rolling deploys and format migrations safe |
 | `payload_class VARCHAR(512)` | Publish-time Java class FQN, recorded for diagnostics/auditing only. Never used to pick the deserialization target — that is always `EventHandler.payloadType()` (ADR-0003), so renaming or moving a DTO does not break stored events |
 | `priority SMALLINT` | Signed (−32768..32767); positive = urgent, negative = background |
-| `attempts INT` | Counter for all attempts (including orphan recovery); not reset — rows are removed on success |
+| `attempts INT` | Attempt counter including orphan recovery. Re-enable and replay reset it to zero |
 | `status VARCHAR(16)` | `'PROCESSING'` is 10 characters, with margin |
+| `disabled_at TIMESTAMPTZ` | Start of the current `DISABLED` period. Empty while `PENDING` or `PROCESSING`. [Automatic cleanup](CONFIGURATION.md#event-outboxerretention) uses this timestamp |
 | `claimed_by VARCHAR(64)` | WorkerId format: `{hostname}-{pid}-{uuid8}` |
 | `last_fail_reason TEXT` | Stack traces; the application trims to ~10 KB so rows do not bloat |
 | `trace_context JSONB` | Flat string→string carrier written by the `OutboxTracer` producer span (ADR-0023): `{"traceparent": "00-...", "tracestate": "...", "baggage": "k1=v1,k2=v2"}`. Values are always plain strings (`FlatMapJson` rejects nested objects); the key set follows the configured propagator (`b3`, ...). For a [linked event](CONFIGURATION.md#per-event-tracing) with a nonempty carrier the engine adds `"event_outboxer.propagation": "link"` at publication (ADR-0023). The engine strips the marker before the carrier reaches a tracing adapter or the handler |
@@ -343,22 +352,134 @@ event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/
 │   ├── V001__outbox_core.sql            ← events + workers + indexes
 │   ├── V003__outbox_admin_index.sql     ← DISABLED-listing index (ADR-0019)
 │   ├── V004__outbox_dedup_key.sql       ← dedup key column + sweep index (ADR-0021, ADR-0037)
-│   └── V006__outbox_payload_format.sql  ← dual payload lane + format (ADR-0025)
+│   ├── V006__outbox_payload_format.sql  ← dual payload lane + format (ADR-0025)
+│   ├── V011__outbox_relay_search.sql    ← live relay search index (ADR-0040)
+│   ├── V013__outbox_bulk_relay_search.sql ← live bulk copy index (ADR-0041)
+│   ├── V015__outbox_disabled_at.sql     ← disabled timestamp and trigger (ADR-0019)
+│   └── V016__outbox_disabled_retention_indexes.sql ← automatic cleanup indexes (ADR-0019)
 └── archive/
     ├── V002__outbox_archive.sql         ← event_archive
     ├── V007__outbox_archive_payload_format.sql ← archive payload lanes (ADR-0025)
     ├── V008__outbox_archive_dedup_key.sql ← archived dedup key (ADR-0033)
     ├── V009__outbox_archive_replay_index.sql ← bulk-replay index (ADR-0033)
-    └── V010__outbox_archive_version.sql ← preserve claim versions on replay (ADR-0033)
+    ├── V010__outbox_archive_version.sql ← preserve claim versions on replay (ADR-0033)
+    ├── V012__outbox_archive_relay.sql   ← archive relay index and receipts (ADR-0040)
+    └── V014__outbox_relay_jobs.sql      ← archived bulk copy index and jobs (ADR-0041)
 
 event-outboxer-lock-postgres-lease/src/main/resources/event-outboxer/migration/
 └── lock/
     └── V005__outbox_entity_locks.sql    ← entity_locks (ADR-0022)
 ```
 
-Version numbers form one shared sequence across the lanes (core:
-V001/V003/V004/V006, archive: V002/V007/V008/V009/V010, lock: V005); each lane
+Version numbers form one shared sequence across the lanes. Each lane
 touches only its own tables.
+
+### Relay administration rollout
+
+Starter-managed Flyway applies the following migrations even when
+relay administration and archiving are disabled. The feature flags
+control runtime access. If you manage the schema yourself, include
+**both** locations or both [Liquibase changelogs](#liquibase) before
+enabling the feature.
+
+| SQL | Lane | Liquibase changeset | Adds |
+|---|---|---|---|
+| [V011](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/core/V011__outbox_relay_search.sql) | core | `outbox-core-011-relay-search` | `idx_events_relay_binding` |
+| [V012](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/archive/V012__outbox_archive_relay.sql) | archive | `outbox-archive-012-relay` | `idx_archive_relay_binding`, `relay_requests` |
+| [V013](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/core/V013__outbox_bulk_relay_search.sql) | core | `outbox-core-013-bulk-relay` | `idx_events_bulk_relay_binding` |
+| [V014](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/archive/V014__outbox_relay_jobs.sql) | archive | `outbox-archive-014-bulk-relay` | `idx_archive_bulk_relay_binding`, `relay_jobs`, `relay_job_items` |
+
+For a custom `storage.table-prefix`, adapt the table names in your DDL
+including all three relay tables.
+
+**All four scripts use ordinary index builds that can block writes**
+to `events` and `event_archive`. Schedule a maintenance window or
+precreate the four listed indexes with `CREATE INDEX CONCURRENTLY`
+using your usual deployment procedure. Use the same names, schema,
+expressions, column order and predicates as the linked migrations.
+Verify the definitions and `pg_index.indisvalid` before running migrations.
+`IF NOT EXISTS` skips a same-named index even if it is invalid.
+
+Each of the two event tables has one partial index for
+`outboxer-stream-relay` and another for `outboxer-stream-relay-bulk`.
+Standard `jackson-json` envelopes with a string `binding` use a fixed-size
+`md5` lookup key to bound index entry size. The query also checks the
+full binding for exact equality. The remaining index columns are
+`(status, created_at DESC, id DESC)` for live events and
+`(archived_at DESC, id DESC)` for archived events. Other representations
+use a null lookup key. The query merges this second range in cursor
+order so the relay can decode those envelopes too. The indexes add
+work on relay writes. Business fields inside `textPayload` are examined
+in the relay only when filtering.
+
+Each manual republish request records a unique `request_id`, a SHA-256 `fingerprint`
+of the filter and selection, `created_at` and paired `source_ids` and
+`event_ids` arrays. The receipt and all copies commit together. Receipts
+survive removal of the source or copy. Each republish transaction can
+delete up to 100 receipts older than seven days. If nobody republishes,
+older receipts remain until the next request. Archive retention runs
+independently.
+
+For [bulk jobs](STREAM_RELAY_ADMIN.md#bulk-jobs), `relay_jobs` stores
+the request UUID, **the original filter including its value**, the
+scan boundary and cursor, rate, control version, counters and permit
+usage. Restrict access to this data. A partial unique index on
+`md5(binding)` reserves the binding while `finished_at` is null. A
+digest collision can prevent a second job from starting. Due jobs
+are polled with `FOR UPDATE SKIP LOCKED`.
+
+Plan disk space for one `relay_job_items` row and its indexes per
+selected message. The key is `(job_id, source_id)`. Each row records
+the original archive timestamp, item status and, once queued, a unique
+copy ID. A partial index tracks queued copies and acknowledged copies
+still awaiting finalization. Workers can reconcile these rows without
+scanning the entire selection. There is no payload snapshot or foreign key to either event
+table. A job never pins an original against retention. The bulk
+scheduler removes items in batches of up to 1,000 starting 168 hours
+after a job finishes. Each batch commits separately. The worker checks
+again after 100 ms while cleanup is making progress and after one minute
+when idle. It deletes the parent after the items. Active
+jobs stay in place, including those waiting for approval or paused.
+
+### Disabled retention rollout
+
+Apply **both core migrations** before running 0.12, even if automatic
+cleanup is off. Live event reads now include `disabled_at`. The starter
+applies both migrations on startup. If managing the schema yourself,
+use the core Flyway location or [Liquibase changelog](#liquibase).
+
+1. If `event-outboxer.retention.disabled-older-than` is set, remove it
+   on **all** old instances first, including publish-only nodes.
+   Restart them and wait for processes with the old policy to exit.
+   Each engine reads the policy at startup. An older worker still deletes
+   by `created_at` and cannot honour type overrides. Keep disabled cleanup
+   off throughout a mixed deployment or rollback. Archive retention can
+   continue.
+2. [V015](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/core/V015__outbox_disabled_at.sql)
+   (`outbox-core-015-disabled-at`) gives existing `DISABLED` rows a full
+   recovery window from migration time. Their original failure times are
+   unknown. Reapplying the script preserves recorded timestamps. A trigger
+   records entry into `DISABLED` using the database clock and clears
+   `disabled_at` on re-enable, including writes from older instances.
+   Disabling leaves the scheduled `run_at` intact.
+3. [V016](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/migration/core/V016__outbox_disabled_retention_indexes.sql)
+   (`outbox-core-016-disabled-retention-indexes`) adds partial indexes
+   on `events` for `status = 'DISABLED'`. `idx_events_disabled_at` covers
+   `(disabled_at, id)` and `idx_events_type_disabled_at` covers
+   `(event_type, disabled_at, id)`. Plan for locks during the V015 backfill
+   and blocked writes during the V016 index builds. If you run migrations
+   in stages, you can build both indexes with `CREATE INDEX CONCURRENTLY`
+   outside a transaction after V015 commits and before V016. Match the
+   script exactly and verify the definitions and `pg_index.indisvalid`.
+4. If `relay_job_items` exists and you use separate database roles,
+   ensure the application role can read `event_id` and `status` on that
+   table. Automatic cleanup checks for bulk copies awaiting an outcome.
+   Core-only installations can run without the table.
+5. Once all instances run 0.12, apply the same
+   [retention settings](CONFIGURATION.md#event-outboxerretention) across
+   the fleet. Each pass reads the PostgreSQL clock once for all disabled
+   event types. Both timestamps come from the same clock, so a worker
+   with a fast application clock cannot shorten a recovery window.
 
 ### Upgrading Flyway history from 0.10.0
 
@@ -371,7 +492,9 @@ pending migrations. The starter never rewrites those checksums.
 Skip this step for a fresh database. For Liquibase, use the updated
 [changelogs](#liquibase) directly.
 
-1. Pause archive replay if applicable. Stop migration jobs and prevent
+1. Pause archive replay and
+   [disabled retention](#disabled-retention-rollout) if applicable.
+   Stop migration jobs and prevent
    older instances from restarting during the upgrade. Save a copy of the
    history table, including the original checksums, for rollback.
 2. Check the history below against the
@@ -402,15 +525,34 @@ Skip this step for a fresh database. For Liquibase, use the updated
    without the lease module, and fewer if some versions were baselined.
    A second run updates zero rows. The script is also packaged at
    `event-outboxer/upgrade/0.11.0-flyway.sql`, outside the migration locations.
-4. Start the new migrator with validation enabled. Flyway applies V010
-   when the archive lane is present. If validation still fails, inspect
-   the unmatched migrations. The old unique index in V004 from 0.7.0 and
-   earlier needs a separate transition ([ADR-0037](adr/0037-claim-time-dedup-coalescing.md)).
+4. Plan the [relay index builds](#relay-administration-rollout) and
+   [disabled retention rollout](#disabled-retention-rollout) before
+   starting the new migrator with validation enabled. The new migrations
+   are V011, V013, V015 and V016 in core and V010, V012 and V014 in
+   the archive lane.
+   If validation still fails, inspect the unmatched migrations. The old
+   unique index in V004 from 0.7.0 and earlier needs a separate transition
+   ([ADR-0037](adr/0037-claim-time-dedup-coalescing.md)).
    Avoid a blanket repair of unrelated history entries.
 
-For rollback, stop new migration jobs and restore only the original
-checksums that the script changed before restarting an older migrator.
-Keep the history for any new migrations that were actually applied.
+### Rolling back to 0.10.0
+
+Stop 0.11.0 migration jobs and keep
+[disabled retention](#disabled-retention-rollout) off. Run the
+[manual rollback script](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway-rollback.sql)
+before starting a 0.10.0 migrator. For a custom history table or recorded
+script path, use the same adjustments as for the upgrade script.
+
+```bash
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -f event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway-rollback.sql
+```
+
+The script restores the 0.10.0 checksums for matching V001–V009 entries.
+A second run updates zero rows. The applied V010–V016 changes and their
+history entries are preserved. The starter's default Flyway validation
+ignores these as [future migrations](https://documentation.red-gate.com/fd/flyway-ignore-migration-patterns-setting-277579002.html).
+Before upgrading to 0.11.0 again, rerun the manual upgrade script.
 
 ### Reapplying the SQL
 
@@ -456,9 +598,9 @@ refresh — nothing to list in `spring.flyway.locations`:
 - locations are fixed: core + archive always, lock whenever
   `event-outboxer-lock-postgres-lease` is on the classpath;
 - `schemas` = `event-outboxer.storage.schema`: the schema is created
-  when missing and the instance keeps its own `flyway_schema_history`
-  **inside it** — the application's history table and version sequence
-  are never touched;
+  when missing and stores the outbox history table. Its name is
+  `flyway_schema_history` by default and can be set with
+  [`event-outboxer.flyway.table`](CONFIGURATION.md#event-outboxerflyway);
 - `outOfOrder` is on, so adopting a lane later (adding the lease module
   after core migrations already ran) applies cleanly;
 - it connects through the outbox `DataSource` (ADR-0024 resolution),
@@ -499,12 +641,12 @@ spring:
     locations:
       - classpath:db/migration                          # application migrations
       - classpath:event-outboxer/migration/core         # required
-      - classpath:event-outboxer/migration/archive      # optional
+      - classpath:event-outboxer/migration/archive      # required for archive or relay administration
       - classpath:event-outboxer/migration/lock         # only with lock.type=postgres-lease
 ```
 
 The library's versions then share the application's sequence — make
-sure your own migrations do not reuse `V001…V010`, and expect an
+sure your own migrations do not reuse `V001…V016`, and expect an
 out-of-order validation failure when adopting a lane after later core
 migrations unless `spring.flyway.out-of-order=true`.
 
@@ -545,14 +687,14 @@ the classpath of `event-outboxer-storage-postgres` (core/archive) and
 
 - `classpath:db/changelog/outbox/core/changelog.xml` — core schema.
 - `classpath:db/changelog/outbox/archive/changelog.xml` — optional
-  archive table (see ADR-0008).
+  archive table, relay request receipts and bulk jobs (ADR-0008, ADR-0040, ADR-0041).
 - `classpath:db/changelog/outbox/lock/changelog.xml` — optional
   entity_locks table (see ADR-0022).
 
 The changelogs accept the exact Liquibase checksum versions 8 and 9 of
 the original 0.10.0 changesets. Existing entries stay in place. Leave
 validation enabled. The changelogs pass SQL files with PostgreSQL
-`DO` blocks to the driver intact.
+`DO` blocks and the V015 trigger function to the driver intact.
 
 Wire it through the Spring Boot starter:
 
@@ -873,6 +1015,10 @@ FROM del;
 
 ### Replay from archive (ADR-0033)
 
+PostgreSQL excludes `outboxer-stream-relay-bulk` from generic replay
+and re-enable operations. A [bulk job](adr/0041-rate-limited-relay-jobs.md)
+controls these copies.
+
 The reverse move — `OutboxAdmin.replayFromArchive` /
 `replayAllFromArchive` — is also one atomic CTE, but **insert-first**:
 the archive `DELETE` consumes the ids the hot-table `INSERT` actually
@@ -884,9 +1030,9 @@ WITH src AS MATERIALIZED (
            payload_class, priority, trace_context, dedup_key,
            archived_at, version
     FROM event_outboxer.event_archive
-    WHERE id = :event_id
+    WHERE id = :event_id AND event_type <> 'outboxer-stream-relay-bulk'
     -- bulk variant instead:
-    --   WHERE event_type = :type
+    --   WHERE event_type = :type AND event_type <> 'outboxer-stream-relay-bulk'
     --     [AND archived_at > :archived_after] [AND archived_at < :archived_before]
     --     [AND (archived_at, id) > (:cursor_archived_at, :cursor_id)]
     --   ORDER BY archived_at, id LIMIT :limit
@@ -967,12 +1113,10 @@ Semantics:
   `archived_before` matches nothing by construction;
   `replayAllFromArchive` throws `IllegalArgumentException` rather than
   returning zeros an operator would read as "already replayed".
-  `created_at` is the replay moment, not the original publish time: it is
-  the column `purgeDisabled` ages rows by, `reenableAll` bounds on and
-  `findByStatus` pages by, so a year-old timestamp would make the replay
-  purgeable by the next retention sweep and bury it on the last admin
-  page. The publish time stays readable in the archive until the row is
-  moved.
+- **Creation time resets on replay.** `purgeDisabled`, `reenableAll` and
+  `findByStatus` use `created_at`, so a replay appears among recent
+  events. Its `disabled_at` starts empty. If it later reaches `DISABLED`,
+  automatic cleanup gives it the full recovery window.
 
 ### Batch finalize (group commit, ADR-0014 batch form)
 
@@ -1109,7 +1253,9 @@ default regardless of `event-outboxer.cache.type`.
 
 `event_outboxer.events` must not grow unbounded:
 - Successful events are deleted (or moved to the archive; see ADR-0008).
-- DISABLED events remain, but they are few (only real failures).
+- `DISABLED` events stay until re-enabled or purged. Use
+  [per-type retention](CONFIGURATION.md#event-outboxerretention) to
+  bound the time failed events accumulate.
 - PENDING + PROCESSING is the live backlog and should be bounded.
 
 If the table keeps growing, check whether DISABLED is accumulating
@@ -1178,17 +1324,27 @@ GROUP BY w.worker_id, w.host;
 Investigating and reviving `DISABLED` events, archive lookups,
 retention purges and replays no longer require hand-written SQL: the
 `OutboxAdmin` SPI port (ADR-0019) exposes `findByStatus` (keyset
-pagination), `findInArchive`, `reenable` / `reenableAll` (back to
+pagination), `findInArchive`, `findArchived`, `reenable` / `reenableAll` (back to
 `PENDING` with a fresh attempts budget and a correct `version` bump),
 `purgeDisabled`, `purgeArchive` and `replayFromArchive` /
 `replayAllFromArchive` (archived events back into the hot table for
 re-execution, ADR-0033 — see [Replay from
 archive](#replay-from-archive-adr-0033) above). Consume it as a Spring
-bean, via the `event-outboxer-admin-actuator` endpoint, or via the
-opt-in `event-outboxer-admin-rest` controller — see
-[CONFIGURATION.md](CONFIGURATION.md#event-outboxeradminrest-and-the-admin-modules).
+bean or use the [admin endpoints](CONFIGURATION.md#event-outboxeradminrest-and-the-admin-modules).
+The [admin UI](modules/event-outboxer-admin-ui.md) and
+[REST API](modules/event-outboxer-admin-rest.md) support browsing the
+archive in descending `(archived_at, id)` order. PostgreSQL can read
+existing archive rows even when `storage.archive-enabled=false` stops
+new archive writes. Include the archive table when managing the schema
+yourself and using archive operations.
 
-`reenableAll`, `purgeDisabled` and `purgeArchive` lock a bounded batch
+`reenableAll` and `purgeDisabled` apply their manual time filters to
+`created_at`. Scheduled cleanup uses `DisabledRetention.purgeExpiredDisabled`
+with a per-type cutoff on `disabled_at`. It leaves [bulk relay copies](STREAM_RELAY_ADMIN.md#read-the-result)
+in place while their job item is `QUEUED` so the worker can record
+the outcome before the row disappears.
+
+These operations and `purgeArchive` lock a bounded batch
 with `FOR UPDATE SKIP LOCKED`. A row another transaction is reviving
 or replaying stays out of that batch. The update and delete on the live
 table also require `status = 'DISABLED'`. A short batch can therefore
@@ -1218,8 +1374,8 @@ Three qualifications belong next to that promise:
   anything, and the in-memory admin used by the starter test configuration
   does not.
 
-Migration `V003__outbox_admin_index.sql` backs these operations with a
-partial index:
+Migration `V003__outbox_admin_index.sql` backs manual `DISABLED`
+listing, re-enable and purge with the following partial index.
 
 ```sql
 CREATE INDEX IF NOT EXISTS idx_events_disabled_created_at

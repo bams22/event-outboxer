@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.cloud.stream.function.StreamOperations;
 import org.springframework.messaging.Message;
@@ -74,6 +76,24 @@ class StreamRelayEventHandlerTest {
         ArgumentCaptor<Message<?>> captor = ArgumentCaptor.forClass(Message.class);
         verify(streamOperations).send(eq(e.binding()), captor.capture());
         return captor.getValue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"outboxer_eventId", "outboxer_originalEventId"})
+    void aWorkersKeyHeaderCannotReplaceTheCopyOrSourceId(String keyHeader) {
+        var origin = UUID.randomUUID().toString();
+        var handler =
+                StreamRelayEventHandler.builder()
+                        .acknowledgedSender(
+                                (binding, message) -> streamOperations.send(binding, message))
+                        .messageKeyHeader(keyHeader)
+                        .build();
+        Message<?> copy =
+                handleAndCaptureMessage(
+                        handler,
+                        envelope().headers(Map.of("outboxer_originalEventId", origin)).build());
+        assertThat(copy.getHeaders()).containsEntry("outboxer_originalEventId", origin);
+        assertThat(copy.getHeaders().get("outboxer_eventId")).isInstanceOf(String.class);
     }
 
     @Test

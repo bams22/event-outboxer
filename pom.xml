@@ -51,6 +51,7 @@
         <module>event-outboxer-relay-spring-cloud-stream</module>
         <module>event-outboxer-admin-actuator</module>
         <module>event-outboxer-admin-rest</module>
+        <module>event-outboxer-admin-ui</module>
         <module>event-outboxer-testkit</module>
         <module>event-outboxer-spring-boot-starter</module>
         <!-- Never published: load/invariant harness (ADR-0034). -->
@@ -210,6 +211,12 @@
                 <version>${protobuf.version}</version>
             </dependency>
 
+            <dependency>
+                <groupId>io.swagger.core.v3</groupId>
+                <artifactId>swagger-annotations-jakarta</artifactId>
+                <version>2.2.55</version>
+            </dependency>
+
             <!-- Inter-module dependencies at project version -->
             <dependency>
                 <groupId>${project.groupId}</groupId>
@@ -311,6 +318,11 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>event-outboxer-admin-rest</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>event-outboxer-admin-ui</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

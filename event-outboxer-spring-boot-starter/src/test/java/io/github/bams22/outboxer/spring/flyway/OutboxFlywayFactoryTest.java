@@ -22,8 +22,10 @@ import org.flywaydb.core.api.Location;
 import org.flywaydb.core.api.configuration.Configuration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.jdbc.datasource.SimpleDriverDataSource;
+import org.springframework.mock.env.MockEnvironment;
 
 class OutboxFlywayFactoryTest {
 
@@ -46,10 +48,26 @@ class OutboxFlywayFactoryTest {
                 .containsExactlyInAnyOrderElementsOf(
                         OutboxFlywayLocations.resolve(getClass().getClassLoader()));
         assertThat(cfg.getSchemas()).containsExactly("my_outbox");
+        assertThat(cfg.getTable()).isEqualTo("flyway_schema_history");
         assertThat(cfg.getPlaceholders()).containsEntry("eventOutboxerSchema", "my_outbox");
         assertThat(cfg.isOutOfOrder()).isTrue();
         assertThat(cfg.isBaselineOnMigrate()).isFalse();
         assertThat(cfg.getBaselineVersion().getVersion()).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("event-outboxer.flyway.table sets the outbox history table name")
+    void historyTablePassThrough() {
+        MockEnvironment environment =
+                new MockEnvironment().withProperty("event-outboxer.flyway.table", "outbox_history");
+        OutboxProperties props =
+                Binder.get(environment).bindOrCreate("event-outboxer", OutboxProperties.class);
+
+        Configuration cfg =
+                OutboxFlywayFactory.create(props, stubDataSource(), getClass().getClassLoader())
+                        .getConfiguration();
+
+        assertThat(cfg.getTable()).isEqualTo("outbox_history");
     }
 
     @Test

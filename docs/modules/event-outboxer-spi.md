@@ -30,16 +30,48 @@ makes backends swappable and independently testable.
 | `LocalClaimRecovery` | postgres | optional two-phase local sweep for stores with blocking I/O |
 | `WorkerRegistry` | postgres, inmemory | registration, heartbeats and optional coordinated orphan recovery ([ADR-0005](../adr/0005-workers-heartbeat-table.md)) |
 | `OutboxDiagnostics` | engine | [pending types and local poller coverage](../OBSERVABILITY.md#pending-event-types) |
+| `RelayAdmin` | [Stream relay](event-outboxer-relay-spring-cloud-stream.md) | optional bounded search and confirmed republishing ([ADR-0040](../adr/0040-stream-relay-admin.md)) |
+| `RelayStore` | postgres | read relay candidates, lock archived sources and reserve or return request receipts |
+| `RelayTransaction` | starter | commit queued copies and their receipt together on the outbox data source |
+| `RelayJobs` | [Stream relay](event-outboxer-relay-spring-cloud-stream.md) | prepare, inspect and control [bulk jobs](../adr/0041-rate-limited-relay-jobs.md) |
+| `RelayJobStore` | postgres | persist selections, commands, permits, checkpoints and delivery outcomes |
+| `RelayJobStore.Transaction` | starter | run a job step in a transaction on the outbox data source |
+| `DispatchGate` | bulk relay handler | check admission after acquiring the business-key lock, including on retries |
 | `EntityLocker` (+ `LockHandle`) | [postgres-lease](event-outboxer-lock-postgres-lease.md), [postgres-advisory](event-outboxer-lock-postgres-advisory.md), [redis](event-outboxer-lock-redis.md), inmemory, `EntityLocker.NOOP` | distributed business-key lock for `extractLockKey` ([ADR-0012](../adr/0012-extract-lock-key-on-handler.md)) |
 | `EventSerializer` | [jackson](event-outboxer-serializer-jackson.md), [protobuf](event-outboxer-serializer-protobuf.md), custom | payload ↔ `SerializedPayload`; `format()` id persisted per event ([ADR-0025](../adr/0025-binary-capable-serializer-spi-and-payload-format.md)) |
 | `EventSerializerRegistry` | final class (not implementable) | routes deserialization by the stored `payload_format`; validates format ids at startup |
 | `Clock` | `Clock.system()`, testkit `SettableClock` | time source — adapters must never call `Instant.now()` directly |
 | `ConnectionSupplier` | starter (`DataSourceUtils`-backed), custom | JDBC connection lease that makes `publish()` join the caller's transaction ([ADR-0002](../adr/0002-participate-in-client-transaction.md)) |
 | `OutboxAdmin` (+ `AdminCursor`, `ArchiveCursor`) | postgres, inmemory | operational surface: list / re-enable / replay / purge, keyset-paginated ([ADR-0019](../adr/0019-admin-and-retention-surface.md), [ADR-0033](../adr/0033-archive-dedup-key-and-replay-from-archive.md)) — deliberately separate from `EventStore` so hot-path adapters need not implement it; the two replay methods are `default` (validate, then the archive-less answer), so only an adapter with an archive overrides them |
+| `DisabledRetention` (+ `DisabledRetentionPolicy`) | postgres, inmemory | Optional `OutboxAdmin` capability required for [automatic disabled cleanup](../CONFIGURATION.md#event-outboxerretention). Delete one bounded batch by `disabledAt`, applying exact type cutoffs and exemptions before the fallback |
 | `MetricsSnapshotCache` | built-in `noop()` / `inMemory(clock, ttl)`, [cache-redis](event-outboxer-cache-redis.md) | caches `metricsSnapshot()` for health/gauges; fail-safe (`get()` returns empty on any backend error) |
 | `OutboxTracer` (+ `PublishSpan`, `ProcessSpan`) | [otel](event-outboxer-tracing-otel.md), [micrometer](event-outboxer-tracing-micrometer.md), `OutboxTracer.NOOP` | PRODUCER/CONSUMER spans and the flat string-map trace carrier ([ADR-0023](../adr/0023-tracing-spi-port-and-adapters.md)) |
 | `OutboxMetricsSnapshot` | record | per-status totals + per-type stats feeding health and gauges |
 | `OutboxTraceAttributes` | constants | shared span attribute keys so all tracer adapters emit identical metadata |
+
+## Optional admin diagnostics
+
+The [admin UI](event-outboxer-admin-ui.md) and
+[REST controller](event-outboxer-admin-rest.md) use two compatible SPI
+extensions introduced in 0.11.
+
+- `WorkerRegistry.findAllStatus()` returns `WorkerStatus` records with
+  `WorkerInfo`, `lastHeartbeat` and `gracefulStop`. The default wraps
+  `findAll()` and leaves both additional values null. The PostgreSQL and
+  in-memory registries supply both values.
+- `OutboxAdmin.supportsArchiveListing()` defaults to false. An adapter
+  implementing archive browsing should return true and override
+  `findArchived(...)`. Return rows newest first, ordered by archive time
+  and UUID, applying both optional time bounds exclusively. Read and
+  replay cursors belong to different queries. Each replay starts its
+  own ascending walk.
+
+The [relay operations](../STREAM_RELAY_ADMIN.md) use separate ports.
+Existing `EventStore` and `OutboxAdmin` implementations need no changes.
+Opting into the built-in `RelayAdmin` requires both `RelayStore` and
+`RelayTransaction`. [Bulk jobs](../STREAM_RELAY_ADMIN.md#bulk-jobs)
+also require `RelayJobStore` and `RelayJobStore.Transaction`.
+The starter provides these ports for PostgreSQL.
 
 ## Contracts every adapter must honour
 
@@ -95,6 +127,19 @@ worker removal and claim recovery. An empty optional selects the
 portable `findDead` / `reclaimOrphans` / `removeDead` sequence. See
 [PostgreSQL recovery](../adr/0005-workers-heartbeat-table.md) for dealing
 with claims that become visible after worker removal.
+
+## Disabled retention for custom stores
+
+For automatic cleanup, implement `DisabledRetention` on the admin
+adapter. Record `Event.disabledAt()` when disabling an event and clear
+it on re-enable. If the store timestamps failures on a separate clock,
+override `disabledRetentionTime(engineTime)` to read that clock. The
+engine samples it once for all batches in a pass.
+In `purgeExpiredDisabled(policy, limit)`, delete only
+rows still in `DISABLED` for which `policy.expired(eventType, disabledAt)`
+is true. Check eligibility atomically with deletion. A missing timestamp
+keeps the row. The limit covers all types in the batch. Keep the manual
+`purgeDisabled` time filter on creation time.
 
 ## The contract test kit
 

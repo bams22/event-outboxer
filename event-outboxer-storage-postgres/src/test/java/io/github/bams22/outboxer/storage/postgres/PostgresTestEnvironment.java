@@ -9,15 +9,21 @@
  */
 package io.github.bams22.outboxer.storage.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
+import io.github.bams22.outboxer.storage.postgres.internal.OutboxJdbcRunner.ConnectionCallback;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.postgresql.PGConnection;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
@@ -107,6 +113,40 @@ public final class PostgresTestEnvironment {
     }
 
     /**
+     * Commit only when the second session has finished or is waiting on the first. Checking
+     * the lock graph avoids relying on the two statements happening to overlap in time.
+     */
+    static <T> T overlap(Connection first, boolean shouldBlock, ConnectionCallback<T> action)
+            throws Exception {
+        try (Connection second = DATA_SOURCE.getConnection();
+                var check =
+                        first.prepareStatement(
+                                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))");
+                var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            check.setInt(1, second.unwrap(PGConnection.class).getBackendPID());
+            var result = executor.submit(() -> action.run(second));
+            boolean blocked = false;
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (!result.isDone() && !blocked) {
+                    if (System.nanoTime() - deadline >= 0) {
+                        throw new AssertionError("Second session never reached the locked row");
+                    }
+                    try (var rows = check.executeQuery()) {
+                        rows.next();
+                        blocked = rows.getBoolean(1);
+                    }
+                }
+            } finally {
+                first.commit();
+            }
+            T value = result.get(10, TimeUnit.SECONDS);
+            assertThat(blocked).as("second session waited on the first").isEqualTo(shouldBlock);
+            return value;
+        }
+    }
+
+    /**
      * Wipe outbox tables between tests for isolation.
      */
     public static void truncate() {
@@ -118,7 +158,16 @@ public final class PostgresTestEnvironment {
                             + ".events, "
                             + SCHEMA
                             + ".workers RESTART IDENTITY");
-            st.execute("TRUNCATE TABLE " + SCHEMA + ".event_archive RESTART IDENTITY");
+            st.execute(
+                    "TRUNCATE TABLE "
+                            + SCHEMA
+                            + ".event_archive, "
+                            + SCHEMA
+                            + ".relay_requests, "
+                            + SCHEMA
+                            + ".relay_jobs, "
+                            + SCHEMA
+                            + ".relay_job_items RESTART IDENTITY");
         } catch (SQLException e) {
             throw new IllegalStateException("failed to truncate outbox tables", e);
         }

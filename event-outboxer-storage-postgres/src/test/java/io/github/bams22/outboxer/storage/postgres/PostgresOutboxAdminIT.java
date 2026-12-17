@@ -9,7 +9,9 @@
  */
 package io.github.bams22.outboxer.storage.postgres;
 
+import static io.github.bams22.outboxer.storage.postgres.PostgresTestEnvironment.overlap;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import io.github.bams22.outboxer.domain.ArchivedEvent;
 import io.github.bams22.outboxer.domain.ClaimedEvent;
@@ -22,32 +24,31 @@ import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.ArchiveCursor;
 import io.github.bams22.outboxer.spi.ClaimRequest;
 import io.github.bams22.outboxer.spi.Clock;
+import io.github.bams22.outboxer.spi.DisabledRetention;
+import io.github.bams22.outboxer.spi.DisabledRetentionPolicy;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.MetricsSnapshotCache;
-import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.spi.OutboxAdmin.ReplayAllResult;
 import io.github.bams22.outboxer.spi.OutboxAdmin.ReplayOutcome;
 import io.github.bams22.outboxer.spi.OutboxMetricsSnapshot;
 import io.github.bams22.outboxer.spi.contracts.AbstractOutboxAdminContractTest;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.postgresql.PGConnection;
 
 class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
 
@@ -64,7 +65,7 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
     }
 
     @Override
-    protected OutboxAdmin newAdmin() {
+    protected PostgresOutboxAdmin newAdmin() {
         return adminWith(MetricsSnapshotCache.noop());
     }
 
@@ -81,6 +82,152 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
                 PostgresTestEnvironment.connectionSupplier(),
                 PostgresStorageProperties.defaults(),
                 cache);
+    }
+
+    @Test
+    void expiryUsesTheSameClockAsTheTriggerEvenWhenTheApplicationClockIsAhead() {
+        var retention = newAdmin();
+        Instant before = retention.disabledRetentionTime(Instant.MAX);
+        var id = disable(publishAndClaim(TYPE_A, "clock"));
+        Instant after = retention.disabledRetentionTime(Instant.MIN);
+        assertThat(store.findById(id).orElseThrow().disabledAt()).isBetween(before, after);
+    }
+
+    @Test
+    void bothReadersExposeOnlyTheCurrentFailureWindowAndKeepTheSchedule() {
+        ClaimedEvent first = publishAndClaim(TYPE_A, "poison");
+        Event processing = store.findById(first.id()).orElseThrow();
+        assertThat(processing.disabledAt()).isNull();
+        UUID id = disable(first);
+        Event disabled = store.findById(id).orElseThrow();
+        assertThat(disabled.runAt()).isEqualTo(processing.runAt());
+        assertThat(disabled.disabledAt()).isAfter(processing.runAt());
+        assertThat(admin.findByStatus(EventStatus.DISABLED, TYPE_A, 1, null))
+                .containsExactly(disabled);
+
+        assertThat(admin.reenable(id)).isTrue();
+        assertThat(store.findById(id).orElseThrow().disabledAt()).isNull();
+        disable(claimOne(TYPE_A, id));
+        assertThat(store.findById(id).orElseThrow().disabledAt()).isAfter(disabled.disabledAt());
+        assertThat(admin.reenableAll(TYPE_A, null, 1)).isOne();
+        assertThat(store.findById(id).orElseThrow().disabledAt()).isNull();
+    }
+
+    @Test
+    void automaticRetentionLeavesTheCreationTimeFilterToManualPurge() throws SQLException {
+        Instant at = Instant.parse("2026-01-03T11:00:00.123456Z");
+        UUID id = disabledAt(TYPE_A, at);
+        var policy = new DisabledRetentionPolicy(at, Map.of());
+
+        assertThat(newAdmin().purgeExpiredDisabled(policy, 1)).isZero();
+        assertThat(store.findById(id).orElseThrow().disabledAt()).isEqualTo(at);
+        assertThat(admin.purgeDisabled(TYPE_A, at, 1)).isOne();
+    }
+
+    @Test
+    void automaticRetentionAppliesOverridesBeforeTheLimitAndRefreshesTheBacklog()
+            throws SQLException {
+        Instant at = Instant.parse("2026-01-03T11:00:00.123456Z");
+        UUID exempt = disabledAt("off", at.minusSeconds(30));
+        UUID protectedByLongWindow = disabledAt(TYPE_A, at.minusSeconds(10));
+        UUID fallback = disabledAt("retired", at.minusSeconds(5));
+        UUID shortWindow = disabledAt(TYPE_B, at.plusSeconds(5));
+        UUID boundary = disabledAt("retired", at);
+        var policy =
+                new DisabledRetentionPolicy(
+                        at,
+                        Map.of(
+                                "off",
+                                Optional.empty(),
+                                TYPE_A,
+                                Optional.of(at.minusSeconds(20)),
+                                TYPE_B,
+                                Optional.of(at.plusSeconds(10))));
+        var cache = MetricsSnapshotCache.inMemory(Clock.system(), Duration.ofMinutes(10));
+        var cachedStore = storeWith(cache);
+        DisabledRetention retention = adminWith(cache);
+
+        assertThat(cachedStore.metricsSnapshot().totalDisabled()).isEqualTo(5);
+        assertThat(retention.purgeExpiredDisabled(policy, 1)).isOne();
+        assertThat(store.findById(fallback)).isEmpty();
+        assertThat(cachedStore.metricsSnapshot().totalDisabled()).isEqualTo(4);
+        assertThat(retention.purgeExpiredDisabled(policy, 10)).isOne();
+        assertThat(store.findById(shortWindow)).isEmpty();
+        assertThat(admin.findByStatus(EventStatus.DISABLED, null, 10, null))
+                .extracting(Event::id)
+                .containsExactlyInAnyOrder(exempt, protectedByLongWindow, boundary);
+        assertThat(retention.purgeExpiredDisabled(policy, 10)).isZero();
+    }
+
+    @Test
+    void overrideOnlyRetentionUsesExactTypesAndStrictSubMicrosecondCutoffs() throws SQLException {
+        Instant at = Instant.parse("2026-01-03T11:00:00.123456Z");
+        String type = "order's.result";
+        UUID unlisted = disabledAt("ORDER'S.RESULT", at.minusSeconds(1));
+        UUID expired = disabledAt(type, at);
+        UUID next = disabledAt(type, at.plusNanos(1000));
+        var retention = newAdmin();
+        var off = new DisabledRetentionPolicy(null, Map.of(type, Optional.empty()));
+        var enabled = new DisabledRetentionPolicy(null, Map.of(type, Optional.of(at.plusNanos(1))));
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> retention.purgeExpiredDisabled(off, 0));
+        assertThat(retention.purgeExpiredDisabled(off, 5)).isZero();
+        assertThat(retention.purgeExpiredDisabled(enabled, 5)).isOne();
+        assertThat(store.findById(expired)).isEmpty();
+        assertThat(admin.findByStatus(EventStatus.DISABLED, null, 10, null))
+                .extracting(Event::id)
+                .containsExactlyInAnyOrder(unlisted, next);
+    }
+
+    @Test
+    void cutoffsOutsideTheDatabaseRangeCannotWrapAround() throws SQLException {
+        disabledAt(TYPE_A, Instant.parse("2026-01-03T11:00:00Z"));
+        var retention = newAdmin();
+        var past = new DisabledRetentionPolicy(Instant.MIN, Map.of());
+        var future = new DisabledRetentionPolicy(Instant.MAX, Map.of());
+        assertThat(retention.purgeExpiredDisabled(past, 1)).isZero();
+        assertThat(retention.purgeExpiredDisabled(future, 1)).isOne();
+    }
+
+    @Test
+    void automaticRetentionSkipsARowBeingReenabledAndFillsTheBatch() throws Exception {
+        Instant at = Instant.parse("2026-01-03T11:00:00Z");
+        UUID locked = disabledAt(TYPE_A, at.minusSeconds(2));
+        UUID free = disabledAt(TYPE_A, at.minusSeconds(1));
+        var policy = new DisabledRetentionPolicy(at, Map.of());
+        try (Connection operator = PostgresTestEnvironment.dataSource().getConnection()) {
+            operator.setAutoCommit(false);
+            assertThat(adminOn(operator).reenable(locked)).isTrue();
+            int changed =
+                    overlap(
+                            operator,
+                            false,
+                            other -> adminOn(other).purgeExpiredDisabled(policy, 1));
+            assertThat(changed).isOne();
+        }
+        assertThat(store.findById(locked).orElseThrow().status()).isEqualTo(EventStatus.PENDING);
+        assertThat(store.findById(free)).isEmpty();
+    }
+
+    private static UUID disabledAt(String eventType, Instant at) throws SQLException {
+        UUID id = UUID.randomUUID();
+        try (var conn = PostgresTestEnvironment.dataSource().getConnection();
+                var insert =
+                        conn.prepareStatement(
+                                """
+                                INSERT INTO event_outboxer.events
+                                    (id, event_type, payload, payload_class, payload_format, status,
+                                     created_at, run_at, disabled_at)
+                                VALUES (?, ?, '{}', 'Json', 'jackson-json', 'DISABLED',
+                                        '2020-01-01', '2020-01-02', ?)
+                                """)) {
+            insert.setObject(1, id);
+            insert.setString(2, eventType);
+            insert.setTimestamp(3, Timestamp.from(at));
+            assertThat(insert.executeUpdate()).isOne();
+        }
+        return id;
     }
 
     @ParameterizedTest
@@ -124,6 +271,40 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
         }
         assertThat(store.findById(claim.id()).orElseThrow().status())
                 .isEqualTo(EventStatus.DISABLED);
+    }
+
+    @Test
+    void archiveListingPaginatesNewestFirstThroughTiedTimes() throws SQLException {
+        Instant at = Instant.parse("2026-01-01T10:00:00.123456Z");
+        UUID lower = new UUID(0, 1);
+        UUID higher = new UUID(0, 2);
+        UUID oldest = archiveAt(pendingKeyed("oldest", null), at.minusSeconds(1));
+        archiveAt(pendingWithId(lower, "lower", null), at);
+        archiveAt(pendingWithId(higher, "higher", "order-2"), at);
+        UUID newest = archiveAt(pendingKeyed("newest", null), at.plusSeconds(1));
+
+        assertThat(admin.supportsArchiveListing()).isTrue();
+        var firstPage = admin.findArchived(null, null, null, 2, null);
+        assertThat(firstPage).extracting(ArchivedEvent::id).containsExactly(newest, higher);
+        assertThat(firstPage.getLast()).isEqualTo(admin.findInArchive(higher).orElseThrow());
+        var cursor = new ArchiveCursor(firstPage.getLast().archivedAt(), higher);
+        assertThat(admin.findArchived(null, null, null, 2, cursor))
+                .extracting(ArchivedEvent::id)
+                .containsExactly(lower, oldest);
+        assertThat(countArchiveRows()).isEqualTo(4);
+    }
+
+    @Test
+    void archiveListingFiltersByTypeAndExclusiveTimeWindow() throws SQLException {
+        Instant at = Instant.parse("2026-01-01T10:00:00Z");
+        archiveAt(pending(TYPE_A, "before"), at.minusSeconds(1));
+        UUID match = archiveAt(pending(TYPE_A, "match"), at);
+        archiveAt(pending(TYPE_B, "other"), at);
+        archiveAt(pending(TYPE_A, "after"), at.plusSeconds(1));
+
+        assertThat(admin.findArchived(TYPE_A, at.minusSeconds(1), at.plusSeconds(1), 10, null))
+                .extracting(ArchivedEvent::id)
+                .containsExactly(match);
     }
 
     @Test
@@ -183,41 +364,6 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
                 MetricsSnapshotCache.noop());
     }
 
-    /**
-     * Commit only when the second session has finished or is waiting on the first. Checking
-     * the lock graph avoids relying on the two statements happening to overlap in time.
-     */
-    private static <T> T overlap(
-            Connection first, boolean shouldBlock, Function<Connection, T> action)
-            throws Exception {
-        try (Connection second = PostgresTestEnvironment.dataSource().getConnection();
-                var check =
-                        first.prepareStatement(
-                                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))");
-                var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            check.setInt(1, second.unwrap(PGConnection.class).getBackendPID());
-            var result = executor.submit(() -> action.apply(second));
-            boolean blocked = false;
-            try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (!result.isDone() && !blocked) {
-                    if (System.nanoTime() - deadline >= 0) {
-                        throw new AssertionError("Second session never reached the locked row");
-                    }
-                    try (var rows = check.executeQuery()) {
-                        rows.next();
-                        blocked = rows.getBoolean(1);
-                    }
-                }
-            } finally {
-                first.commit();
-            }
-            T value = result.get(10, TimeUnit.SECONDS);
-            assertThat(blocked).as("second session waited on the first").isEqualTo(shouldBlock);
-            return value;
-        }
-    }
-
     // ---------------------------------------------------------------------------------------------
     // the metrics snapshot cache shared with the store
     // ---------------------------------------------------------------------------------------------
@@ -254,6 +400,26 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
         assertThat(cachedAdmin.replayFromArchive(id)).isEqualTo(ReplayOutcome.REPLAYED);
 
         assertThat(cachedStore.metricsSnapshot().totalPending()).isEqualTo(1);
+    }
+
+    @Test
+    void bulkCopiesCannotBypassTheirJobThroughGeneralRecoveryCommands() throws SQLException {
+        String type = "outboxer-stream-relay-bulk";
+        UUID archived = archiveOne("job", null);
+        UUID disabled = disable(publishAndClaim(TYPE_A, "failed"));
+        try (var conn = PostgresTestEnvironment.dataSource().getConnection();
+                var st = conn.createStatement()) {
+            st.execute(
+                    "UPDATE event_outboxer.events SET event_type = 'outboxer-stream-relay-bulk'");
+            st.execute(
+                    "UPDATE event_outboxer.event_archive SET event_type ="
+                            + " 'outboxer-stream-relay-bulk'");
+        }
+        assertThat(admin.reenable(disabled)).isFalse();
+        assertThat(admin.reenableAll(type, null, 10)).isZero();
+        assertThat(admin.replayFromArchive(archived)).isEqualTo(ReplayOutcome.NOT_FOUND);
+        assertThat(admin.replayAllFromArchive(type, null, null, 10, null).replayed()).isZero();
+        assertThat(admin.findInArchive(archived)).isPresent();
     }
 
     @Test
@@ -699,11 +865,27 @@ class PostgresOutboxAdminIT extends AbstractOutboxAdminContractTest {
     // helpers
     // ---------------------------------------------------------------------------------------------
 
-    /**
-     * Publishes a keyed event in archive mode, claims it and finalizes it into the archive.
-     */
+    private UUID archiveAt(PendingEvent pending, Instant at) throws SQLException {
+        UUID id = archiveOne(pending);
+        String sql =
+                "UPDATE "
+                        + PostgresTestEnvironment.SCHEMA
+                        + ".event_archive SET archived_at = ? WHERE id = ?";
+        try (Connection conn = PostgresTestEnvironment.dataSource().getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(at));
+            ps.setObject(2, id);
+            assertThat(ps.executeUpdate()).isOne();
+        }
+        return id;
+    }
+
     private UUID archiveOne(String payload, @Nullable String dedupKey) {
-        ClaimedEvent claimed = claimArchiveMode(pendingKeyed(payload, dedupKey));
+        return archiveOne(pendingKeyed(payload, dedupKey));
+    }
+
+    private UUID archiveOne(PendingEvent pending) {
+        ClaimedEvent claimed = claimArchiveMode(pending);
         assertThat(archiveStore().markProcessed(claimed.id(), WORKER, claimed.claimedVersion()))
                 .isTrue();
         return claimed.id();

@@ -52,10 +52,14 @@ public abstract class AbstractOutboxAdminContractTest {
     protected EventStore store;
     protected OutboxAdmin admin;
 
-    /** Fresh store the admin below operates on. */
+    /**
+     * Fresh store the admin below operates on.
+     */
     protected abstract EventStore newStore();
 
-    /** Admin over the SAME storage as the last {@link #newStore()} result. */
+    /**
+     * Admin over the SAME storage as the last {@link #newStore()} result.
+     */
     protected abstract OutboxAdmin newAdmin();
 
     @BeforeEach
@@ -221,6 +225,20 @@ public abstract class AbstractOutboxAdminContractTest {
         assertThat(admin.findByStatus(EventStatus.DISABLED, TYPE_A, 10, null)).hasSize(3);
     }
 
+    @Test
+    @DisplayName("archive listing ignores active events and rejects invalid pages on every adapter")
+    void findArchived_emptyArchiveAndInvalidPages() {
+        store.save(pending(TYPE_A, "live"));
+        Instant t = Instant.parse("2026-01-01T12:00:00Z");
+        assertThat(admin.findArchived(null, null, null, 50, null)).isEmpty();
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> admin.findArchived(null, null, null, 0, null));
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> admin.findArchived(TYPE_A, t, t, 10, null));
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> admin.findArchived(null, t, t.minusSeconds(1), 10, null));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // replay from archive (ADR-0033) — the archive-independent half of the contract
     // ---------------------------------------------------------------------------------------------
@@ -308,7 +326,9 @@ public abstract class AbstractOutboxAdminContractTest {
                 .orElseThrow(() -> new AssertionError("event not claimed: " + id));
     }
 
-    /** Disable the claimed event and return its id. */
+    /**
+     * Disable the claimed event and return its id.
+     */
     protected UUID disable(ClaimedEvent claimed) {
         boolean ok =
                 store.markDisabled(claimed.id(), WORKER, claimed.claimedVersion(), "test-disable");

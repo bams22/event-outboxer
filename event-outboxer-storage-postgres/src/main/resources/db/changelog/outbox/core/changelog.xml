@@ -74,4 +74,40 @@
             stripComments="false"
             endDelimiter=";"/>
     </changeSet>
+
+    <changeSet id="outbox-core-011-relay-search" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/core/V011__outbox_relay_search.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
+
+    <changeSet id="outbox-core-013-bulk-relay" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/core/V013__outbox_bulk_relay_search.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
+
+    <changeSet id="outbox-core-015-disabled-at" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/core/V015__outbox_disabled_at.sql"
+            relativeToChangelogFile="false"
+            splitStatements="false"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
+
+    <changeSet id="outbox-core-016-disabled-retention-indexes" author="event-outboxer" dbms="postgresql">
+        <sqlFile
+            path="event-outboxer/migration/core/V016__outbox_disabled_retention_indexes.sql"
+            relativeToChangelogFile="false"
+            splitStatements="true"
+            stripComments="false"
+            endDelimiter=";"/>
+    </changeSet>
 </databaseChangeLog>

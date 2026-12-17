@@ -59,6 +59,7 @@ see [ARCHITECTURE.md](../ARCHITECTURE.md).
 |---|---|
 | [event-outboxer-admin-actuator](event-outboxer-admin-actuator.md) | `outboxadmin` Actuator endpoint: inspect / re-enable / purge on the management port. |
 | [event-outboxer-admin-rest](event-outboxer-admin-rest.md) | Opt-in REST admin surface on the app port, guarded by a configurable authority. |
+| [event-outboxer-admin-ui](event-outboxer-admin-ui.md) | Embedded Spring MVC console for queue diagnostics, worker status and confirmed admin operations. |
 
 ## Testing and integration
 
@@ -73,6 +74,8 @@ see [ARCHITECTURE.md](../ARCHITECTURE.md).
 - **Spring Boot + PostgreSQL (typical production)**: `spring-boot-starter` + `storage-postgres` (+ `lock-postgres-lease` if handlers use `extractLockKey`, + `metrics-micrometer`, + a tracing adapter). JSON via Jackson comes with the starter; add `serializer-protobuf` for Protobuf.
 - **Plain Java**: `core` + `storage-postgres` + `serializer-jackson` (or `-protobuf`) + a locker if needed.
 - **Broker delivery via Spring Cloud Stream**: add `relay-spring-cloud-stream` + your binder — no per-project event DTO or handler.
+- **[Relay search and republishing](../STREAM_RELAY_ADMIN.md)** require the relay, PostgreSQL and either `admin-ui` or secured `admin-rest`.
+- **[Bulk jobs](../STREAM_RELAY_ADMIN.md#bulk-jobs)** use the same modules with bulk processing enabled on both the admin API and workers.
 - **Tests**: `testkit` (test scope); `storage-inmemory` + `@Import(OutboxInMemoryTestConfiguration.class)` for DB-less Spring tests.
 - **Custom adapter**: `spi` + its `tests`-classifier contract tests.
 

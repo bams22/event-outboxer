@@ -10,16 +10,22 @@
 package io.github.bams22.outboxer.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 import io.github.bams22.outboxer.api.handle.EventContext;
 import io.github.bams22.outboxer.api.handle.EventHandler;
 import io.github.bams22.outboxer.api.handle.EventOutcome;
+import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.domain.EventType;
 import io.github.bams22.outboxer.lock.postgres.advisory.PgAdvisoryLocker;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
 import io.github.bams22.outboxer.spi.EntityLocker;
+import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.MetricsSnapshotCache;
+import io.github.bams22.outboxer.spi.RelayJobStore;
+import io.github.bams22.outboxer.spi.RelayStore;
+import io.github.bams22.outboxer.spi.RelayTransaction;
 import io.github.bams22.outboxer.spring.lock.PostgresAdvisoryLockAutoConfiguration;
 import io.github.bams22.outboxer.spring.lock.PostgresLeaseLockAutoConfiguration;
 import io.github.bams22.outboxer.spring.serializer.JacksonSerializerAutoConfiguration;
@@ -188,6 +194,82 @@ class OutboxDataSourceSelectionTest {
                         ctx -> {
                             assertThat(ctx).hasNotFailed();
                             assertThat(ctx).hasSingleBean(ConnectionSupplier.class);
+                            assertThat(ctx).doesNotHaveBean(RelayStore.class);
+                            assertThat(ctx).doesNotHaveBean(RelayTransaction.class);
+                        });
+    }
+
+    @Test
+    void relayReceiptsCannotUseADifferentEventStoreOrConnectionSupplier() {
+        var runner =
+                postgresStorageRunner()
+                        .withUserConfiguration(SingleDataSourceConfiguration.class)
+                        .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true");
+        runner.withBean(EventStore.class, () -> mock(EventStore.class))
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure())
+                                    .hasStackTraceContaining("EventStore");
+                        });
+        runner.withBean(ConnectionSupplier.class, () -> mock(ConnectionSupplier.class))
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure())
+                                    .hasStackTraceContaining("ConnectionSupplier");
+                        });
+    }
+
+    @Test
+    void relayCannotAssumeACustomPublisherParticipatesInTheOutboxTransaction() {
+        new ApplicationContextRunner()
+                .withConfiguration(
+                        AutoConfigurations.of(
+                                JacksonSerializerAutoConfiguration.class,
+                                OutboxEngineAutoConfiguration.class))
+                .withUserConfiguration(OutboxInMemoryTestConfiguration.class)
+                .withBean(NoopHandler.class)
+                .withBean(OutboxEventPublisher.class, () -> mock(OutboxEventPublisher.class))
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasFailed();
+                            assertThat(ctx.getStartupFailure())
+                                    .hasStackTraceContaining("OutboxEventPublisher");
+                        });
+    }
+
+    @Test
+    void bulkStorageIsOptInAndAvailableOnWorkersWithoutAdminAccess() {
+        var storage =
+                postgresStorageRunner()
+                        .withUserConfiguration(QualifiedVsPrimaryConfiguration.class);
+        storage.withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).doesNotHaveBean(RelayJobStore.class);
+                            assertThat(ctx).doesNotHaveBean(RelayJobStore.Transaction.class);
+                        });
+        storage.withPropertyValues("event-outboxer.relay.stream.bulk.enabled=true")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasSingleBean(RelayStore.class);
+                            assertThat(ctx).hasSingleBean(RelayJobStore.class);
+                            assertThat(ctx).hasSingleBean(RelayJobStore.Transaction.class);
+                        });
+    }
+
+    @Test
+    void relayAdministrationUsesTheSameResolvedOutboxDataSource() {
+        postgresStorageRunner()
+                .withUserConfiguration(QualifiedVsPrimaryConfiguration.class)
+                .withPropertyValues("event-outboxer.relay.stream.admin.enabled=true")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).hasNotFailed();
+                            assertThat(ctx).hasSingleBean(RelayStore.class);
+                            assertThat(ctx).hasSingleBean(RelayTransaction.class);
                         });
     }
 

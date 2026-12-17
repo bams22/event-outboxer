@@ -45,9 +45,10 @@ public interface EventFinalizer {
             UUID id, WorkerId workerId, long claimedVersion, String reason, Instant runAt);
 
     /**
-     * Finalize a run that exhausted its retry budget or returned explicit {@code Fail}: update the
-     * row to {@code DISABLED}, clear {@code claimed_by}/{@code claimed_at}, bump {@code version},
-     * record {@code reason}.
+     * Finalize a run that exhausted its retry budget or returned explicit {@code Fail}.
+     * Set {@code DISABLED}, clear the claim, advance {@code version} and record {@code reason}.
+     * Stores supporting {@link DisabledRetention} must also record the transition time atomically
+     * and preserve the scheduled {@code runAt}.
      *
      * <p>Guarded by {@code WHERE id = :id AND version = :claimedVersion AND claimed_by =
      * :workerId}.

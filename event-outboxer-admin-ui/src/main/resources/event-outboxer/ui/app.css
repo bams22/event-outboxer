@@ -1,0 +1,424 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f8fc;
+  --panel: #fff;
+  --soft: #f7f9fc;
+  --ink: #17233c;
+  --body: #36445b;
+  --muted: #64738a;
+  --line: #e0e6f0;
+  --border: #d3dbe8;
+  --brand: #375ce1;
+  --primary: #3659da;
+  --hover: #294cc6;
+  --blue-bg: #edf2ff;
+  --amber: #975608;
+  --amber-bg: #fff4dc;
+  --red: #bd364c;
+  --red-bg: #ffedf1;
+  --green: #0e795a;
+  --green-bg: #e3f7ef;
+  --shadow: 0 2px 4px #1a305006;
+  --gutter: clamp(24px, 3.2vw, 56px);
+  --nav: 234px;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101520;
+  --panel: #181f2d;
+  --soft: #1d2738;
+  --ink: #f0f3ff;
+  --body: #d2dbee;
+  --muted: #9cacc6;
+  --line: #2b3649;
+  --border: #3a4963;
+  --brand: #9aafff;
+  --primary: #4262d8;
+  --hover: #526fde;
+  --blue-bg: #243457;
+  --red: #ff96a8;
+  --red-bg: #402634;
+  --green: #74dab4;
+  --green-bg: #173c38;
+  --amber: #f2bf75;
+  --amber-bg: #413226;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, pre, dl, dd { margin: 0 }
+body { color: var(--body); background: var(--bg) }
+[hidden] { display: none !important }
+h1, h2, h3, strong, dt { color: var(--ink) }
+h1 { font-size: 28px; letter-spacing: -.85px; line-height: 1.25; font-weight: 680 }
+h2 { font-size: 17px; letter-spacing: -.3px; font-weight: 630 }
+h3 { font-size: 16px; font-weight: 600 }
+small { color: var(--muted); font-size: 13px }
+a { color: inherit; text-decoration: none }
+svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+span[data-icon] { display: inline-flex }
+button, input, select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; min-height: 38px }
+input, select { display: block; min-width: 0; width: 100%; padding: 7px 10px; font-size: 14px; font-weight: 400 }
+input::placeholder { color: var(--muted); opacity: .9 }
+label { display: grid; gap: 6px; color: var(--body); font-weight: 550; font-size: 13px }
+button, nav a { display: inline-flex; gap: 8px; align-items: center; padding: 0 13px; font-weight: 550; font-size: 13px; cursor: pointer; transition: background .15s, border-color .15s, color .15s }
+button { justify-content: center; box-shadow: var(--shadow) }
+button:hover:not(:disabled), nav a:hover { background-color: var(--soft); border-color: var(--muted) }
+button:disabled, input:disabled { opacity: .55; cursor: default }
+button svg { width: 16px; height: 16px }
+:focus-visible { outline: 3px solid var(--brand); outline-offset: 3px }
+input:focus, select:focus, #lookup:focus-within { outline: 2px solid var(--brand); outline-offset: 0; border-color: transparent }
+button.primary, button.danger { background: var(--primary); color: white; border-color: transparent }
+button.primary:hover:not(:disabled) { background: var(--hover); border-color: transparent }
+button.destructive { color: var(--red) }
+button.danger { background: #c52e49 }
+button.danger:hover:not(:disabled) { background: #ac243e; border-color: transparent }
+button.icon, .subtle, .back, .link { background: transparent; padding: 0; color: var(--muted); box-shadow: none; border: 0 }
+button.icon { min-width: 36px; border-radius: 7px }
+button.icon:hover:not(:disabled), .subtle:hover:not(:disabled) { color: var(--brand); background: var(--blue-bg) }
+.icon svg { width: 19px; height: 19px }
+.icon[aria-label="Refresh"] { border: 1px solid var(--border); background: var(--panel); color: var(--body); min-width: 38px }
+.link { font-weight: 600; min-height: 28px; color: var(--brand); text-align: left; overflow-wrap: anywhere }
+button.link:hover:not(:disabled), .back:hover:not(:disabled) { background: transparent; text-decoration: underline }
+.back { min-height: 25px; margin-bottom: 12px }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+.code, pre { font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace; font-size: 13px }
+.brand { display: flex; align-items: center; font-size: 18px; letter-spacing: -.6px; font-weight: 680; gap: 10px; color: var(--ink) }
+.brand span, .tile { display: inline-grid; place-items: center; border-radius: 9px; width: 34px; height: 34px }
+.brand span { background: linear-gradient(140deg, #5b7dff, #304fcd); color: #fff; box-shadow: 0 2px 5px #375ce12a }
+.brand svg { width: 23px; height: 23px; stroke-width: 2 }
+.service { display: flex; align-items: center; gap: 9px; min-width: 0; color: var(--body); font-size: 14px; font-weight: 550 }
+.service [data-service] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.service svg { color: var(--muted) }
+
+/* Sign in */
+#welcome {
+  display: grid; place-items: center; min-height: 100vh; min-height: 100dvh;
+  padding: 28px 18px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--brand) 13%, transparent) .8px, transparent 1px) center / 22px 22px,
+    radial-gradient(ellipse at 50% 30%, var(--blue-bg), transparent 68%);
+}
+.login-panel {
+  background: var(--panel); border-radius: 18px; padding: 36px; width: min(410px, 100%);
+  border: 1px solid var(--line); box-shadow: 0 22px 65px #19377510, 0 3px 8px #19377506;
+}
+.login-panel h1 { margin-top: 32px }
+.login-panel .service { margin-top: 6px; color: var(--muted); font-weight: 450 }
+.login-panel .service svg { width: 15px }
+#login { display: grid; gap: 18px; margin-top: 28px }
+#login label { margin-bottom: 6px }
+#login input, #login .primary { min-height: 44px }
+#login .primary { margin-top: 5px; font-size: 14px }
+.input-group { position: relative }
+.input-group input { padding-right: 44px }
+.input-group button { position: absolute; top: 3px; right: 4px }
+.hint { color: var(--muted); font-size: 12px; margin-top: 22px; display: flex; gap: 9px; line-height: 1.6 }
+.hint svg { margin-top: 1px; width: 16px }
+[role="alert"] { color: var(--red); font-size: 13px; margin-top: 14px }
+
+/* Workspace */
+aside { width: var(--nav); background: var(--panel); position: fixed; inset: 0 auto 0 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 0 16px; z-index: 2; overflow-y: auto }
+aside .brand { min-height: 74px; padding-left: 9px }
+nav { display: grid; gap: 5px; margin: 26px 0 }
+nav a { min-height: 43px; border-radius: 8px; gap: 13px; font-size: 14px; color: var(--body); font-weight: 520 }
+nav svg { width: 19px; height: 19px; color: var(--muted) }
+nav a[aria-current] { color: var(--brand); background: var(--blue-bg); font-weight: 620 }
+nav a[aria-current] svg { color: inherit; stroke-width: 2 }
+.account { margin-top: auto; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 20px 0 }
+.account span { color: var(--brand); padding: 8px; border-radius: 50%; background: var(--blue-bg) }
+.account button { margin-left: auto }
+.account strong { font-size: 13px; font-weight: 600 }
+.account small { display: block; font-size: 11px }
+#menu { display: none }
+#surface { margin-left: var(--nav) }
+header { display: flex; align-items: center; padding: 0 var(--gutter); gap: 18px; height: 74px; background: var(--panel); border-bottom: 1px solid var(--line) }
+#lookup, kbd { display: flex; align-items: center; background: var(--soft); color: var(--muted); border: 1px solid var(--line) }
+#lookup { width: min(335px, 42%); margin-left: auto; height: 38px; border-radius: 9px; padding: 0 10px; gap: 9px }
+#lookup input { border: 0; padding: 0; outline: 0; min-height: 30px; background: transparent; font-size: 13px }
+kbd { background: var(--panel); padding: 1px 6px; border-radius: 5px; font-size: 12px }
+main { max-width: 1550px; margin: auto; padding: 34px var(--gutter) 50px; outline: 0 }
+.heading, .card-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px }
+#stamp { display: block; margin-top: 6px }
+.auto { display: flex; align-items: center; font-weight: 450; color: var(--muted); gap: 8px; cursor: pointer; margin-right: 10px }
+.auto input { appearance: none; border-radius: 16px; border: 0; box-shadow: none; width: 31px; min-height: 18px; padding: 3px; background: var(--muted); cursor: pointer }
+.auto input::before { content: ''; display: block; width: 12px; height: 12px; border-radius: 50%; background: white; transition: transform .18s }
+.auto input:checked { background: var(--primary) }
+.auto input:checked::before { transform: translateX(13px) }
+#content { display: grid; gap: 22px; grid-template-columns: minmax(0,1fr); margin-top: 26px }
+#notice { display: flex; align-items: center; border-radius: 9px; gap: 10px; margin-top: 20px; padding: 6px 12px; overflow-wrap: anywhere }
+#notice button { margin-left: auto }
+.error, .failure { background: var(--red-bg); color: var(--red) }
+.success { background: var(--green-bg); color: var(--green) }
+.card, .stat, .empty, dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow) }
+.card { overflow: hidden }
+.card-title { padding: 20px 24px; justify-content: flex-start; gap: 10px }
+.counter { background: var(--soft); border: 1px solid var(--line); border-radius: 20px; font-size: 12px; padding: 0 8px; color: var(--muted) }
+.stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px }
+.stat { display: flex; flex-direction: column; align-items: flex-start; padding: 20px 23px; gap: 7px }
+.stat:hover:not(:disabled) { background: var(--panel); border-color: var(--brand) }
+.stat-label { color: var(--body); display: flex; font-size: 14px; font-weight: 560; align-items: center; gap: 10px; width: 100% }
+.stat-label > svg { margin-left: auto; color: var(--muted) }
+.stat strong { font-size: 34px; font-weight: 620; letter-spacing: -1px; line-height: 1.3; margin-top: 6px; overflow-wrap: anywhere; max-width: 100% }
+.stat small { font-size: 12px; font-weight: 450 }
+.tile svg { width: 20px; height: 20px }
+.pending .tile, .badge.pending, .badge.warning { background: var(--amber-bg); color: var(--amber) }
+.processing .tile, .badge.processing { background: var(--blue-bg); color: var(--brand) }
+.disabled .tile, .badge.disabled { background: var(--red-bg); color: var(--red) }
+.badge.archived, .badge.muted { background: var(--soft); color: var(--muted) }
+.badge.active { background: var(--green-bg); color: var(--green) }
+.badge { display: inline-flex; align-items: center; border-radius: 16px; white-space: nowrap; gap: 7px; padding: 3px 10px; font-size: 12px; font-weight: 550 }
+.badge::before { content: ''; border-radius: 50%; width: 6px; height: 6px; background: currentColor }
+.late { color: var(--amber) }
+.loading, .empty { color: var(--muted); text-align: center; padding: 60px 20px }
+.card .empty { border: none }
+.empty svg { width: 30px; height: 30px; color: var(--brand); margin-bottom: 10px }
+.empty p { margin-top: 5px }
+.scroll { overflow: auto }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px }
+th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 560; white-space: nowrap; padding: 12px 20px }
+th, td { border-bottom: 1px solid var(--line) }
+.card-title + .scroll th { border-top: 1px solid var(--line) }
+td { padding: 15px 20px }
+th:first-child, td:first-child { padding-left: 24px }
+th:last-child, td:last-child { padding-right: 24px }
+tbody tr:last-child td { border-bottom: 0 }
+tbody tr:hover { background: var(--soft) }
+time { white-space: nowrap }
+.quantity { display: flex; align-items: center; gap: 14px; font-weight: 600; color: var(--ink) }
+progress { appearance: none; height: 5px; width: 60px; background: var(--line); border-radius: 10px; border: 0; overflow: hidden; margin-left: auto }
+progress::-webkit-progress-bar { background-color: var(--line) }
+progress::-webkit-progress-value { background: var(--brand); border-radius: 10px }
+progress::-moz-progress-bar { background: var(--brand) }
+.footnote, .pagination { font-size: 12px; padding: 14px 24px; border-top: 1px solid var(--line); color: var(--muted); display: flex; align-items: center; gap: 8px }
+.footnote svg { color: var(--amber); width: 16px }
+.pagination { padding-block: 9px }
+.pagination button:first-of-type { margin-left: auto }
+.event-ref { min-width: 225px; max-width: 355px }
+.event-ref small { display: block; font-size: 11px; overflow-wrap: anywhere }
+.disabled-events { container-type: inline-size }
+@container (920px < width <= 1200px) {
+  .disabled-events :is(th,td) { padding-inline: 12px }
+  .disabled-events time { display: block; white-space: normal; width: 13ch }
+}
+.reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-width: 140px; max-width: 300px; overflow-wrap: anywhere }
+.filters { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; margin-top: 26px }
+.filters label { flex: 0 1 190px; min-width: 0 }
+.filters .subtle { padding: 0 6px }
+.filters input, .filters select { height: 38px }
+.filters label:has([type="datetime-local"]) { flex-basis: 225px }
+.details .card-title { padding-bottom: 0 }
+.details h2 { overflow-wrap: anywhere; letter-spacing: 0; font-size: 16px }
+.uuid { color: var(--muted); padding: 0 24px 12px; display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere }
+dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-top: 1px solid var(--line); padding: 22px 24px; gap: 22px }
+dt { color: var(--muted); font-size: 12px }
+dd { margin-top: 4px; color: var(--ink); font-size: 13px; overflow-wrap: anywhere }
+.failure { margin: 0 24px 24px; padding: 14px; border-radius: 8px; overflow-wrap: anywhere; white-space: pre-wrap }
+.failure strong { color: inherit }
+.inspect .card-title { justify-content: space-between; padding-block: 10px }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 420px; padding: 18px 24px; background: var(--soft); border-top: 1px solid var(--line); line-height: 1.7 }
+dialog { width: min(455px,95vw); color: var(--body); padding: 26px; box-shadow: 0 16px 70px #0002 }
+dialog::backdrop { background: #0b182e70 }
+dialog h2 { font-size: 21px }
+dialog p { margin-top: 9px; overflow-wrap: anywhere }
+dialog label, .selection { margin-top: 18px }
+dialog .scope { display: flex; align-items: center; margin-top: 10px; cursor: pointer }
+dialog .scope input { min-height: 16px; width: 16px; accent-color: var(--primary); cursor: pointer }
+.selection { padding: 14px; background: var(--soft); border-radius: 7px; overflow-wrap: anywhere }
+.selection small { display: block; margin-top: 4px }
+dialog .buttons { margin-top: 24px; justify-content: flex-end }
+
+/* Stream Relay */
+.relay { container-type: inline-size }
+.relay-search {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: end;
+  padding: 20px 24px; gap: 12px 16px;
+}
+.relay-search label { min-width: 0 }
+.relay-search input, .relay-search select { height: 38px }
+.relay-search[inert] { opacity: .7 }
+.relay-search small { font-size: 12px; grid-column: 1 / -1 }
+.relay-clock {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+  border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 3px;
+}
+.relay-clock svg { vertical-align: middle; margin-right: 7px; width: 15px }
+.relay-clock span span { color: var(--body); font-weight: 550 }
+.relay-offset select { display: inline-block; font-size: 13px; width: auto; min-height: 32px; height: 32px; padding: 4px 8px }
+.relay-results:not(:empty) { margin-top: 22px }
+.relay-results > .failure { margin: 0 }
+.relay-results a { display: inline-block; font-size: 12px; min-height: 0; border-radius: 3px }
+.relay-results a:hover { text-decoration: underline }
+.relay-preview .card-title { padding-block: 16px }
+.relay-preview .card-title small { margin-left: auto }
+.relay-preview input[type="checkbox"] {
+  flex: none; width: 17px; min-height: 17px; margin: 0; padding: 0; cursor: pointer; accent-color: var(--primary);
+}
+.relay-preview input:disabled { cursor: default }
+.relay-preview tbody tr:has(:checked) { background: var(--blue-bg) }
+.relay-actions {
+  display: flex; gap: 12px; align-items: center; padding: 10px 24px;
+  border-block: 1px solid var(--line); flex-wrap: wrap;
+}
+.relay-actions label, .relay-id { display: flex; align-items: center; gap: 12px }
+.relay-actions label { cursor: pointer }
+.relay-actions .buttons { margin-left: auto }
+.relay-actions small, .relay-preview td small { font-size: 12px }
+.relay-preview td small { display: block; color: var(--muted); margin-top: 3px }
+.relay-preview td, .relay-receipt td { overflow-wrap: anywhere }
+.relay-preview td .code { font-size: 12px }
+.relay-preview td small .code { font-size: 11px }
+.relay-preview td time { display: block; white-space: normal; width: 13ch }
+.relay-id { min-width: 0; width: fit-content }
+.relay-key { max-width: 210px }
+.relay-key .code, .relay-summary dd { white-space: pre-wrap }
+.relay-summary { grid-template-columns: 1fr; gap: 12px; border: 0 }
+.relay-warning { color: var(--amber); background: var(--amber-bg); padding-block: 10px }
+dialog .relay-warning { border: 0; border-radius: 7px; padding: 12px; font-size: 13px }
+.relay-retry { padding: 20px 24px; display: grid; gap: 12px; color: var(--body) }
+.relay-retry small { overflow-wrap: anywhere }
+.relay-receipt .card-title svg { color: var(--green) }
+.jobs { container-type: inline-size; display: grid; gap: 22px; grid-template-columns: minmax(0,1fr) }
+.jobs > .failure { margin: 0 }
+.jobs td { overflow-wrap: anywhere }
+.jobs a { display: inline-block; font-size: 12px; min-height: 0 }
+.jobs a:hover { text-decoration: underline }
+.jobs .card-title select { width: auto; margin-left: auto }
+.jobs .badge:is(.preparing,.running,.queued) { background: var(--blue-bg); color: var(--brand) }
+.jobs .badge:is(.ready,.completed,.acknowledged) { background: var(--green-bg); color: var(--green) }
+.jobs .badge:is(.paused,.cancelling,.unknown) { background: var(--amber-bg); color: var(--amber) }
+.jobs .badge:is(.cancelled,.selected,.skipped) { background: var(--soft); color: var(--muted) }
+.jobs .badge.failed { background: var(--red-bg); color: var(--red) }
+.job-summary .card-title { padding-bottom: 0 }
+.job-summary h2 { overflow-wrap: anywhere; font-size: 17px }
+.job-summary .card-title small { font-size: 12px }
+.job-created { margin-left: auto }
+.job-id { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; margin: 4px 24px 18px }
+.job-summary .selection { margin: 18px 24px; grid-template-columns: repeat(2, minmax(0,1fr)); padding: 14px 18px }
+.job-note { margin: 18px 24px; font-size: 13px; overflow-wrap: anywhere }
+.job-progress { display: flex; align-items: center; gap: 14px; font-size: 13px; font-weight: 600; color: var(--brand) }
+.job-progress progress { flex: 1; min-width: 40px; margin: 0 }
+.job-progress progress:indeterminate { opacity: .6 }
+.job-summary .job-progress { margin: 18px 24px 0 }
+.job-summary progress { height: 8px }
+.job-counts { grid-template-columns: repeat(auto-fit,minmax(104px,1fr)); gap: 16px; border: 0; padding-top: 16px }
+.job-counts dd { font-weight: 620; font-size: 19px; line-height: 1.3; letter-spacing: -.5px }
+.job-controls, .job-controls form { display: flex; align-items: end; gap: 12px; flex-wrap: wrap }
+.job-controls { justify-content: space-between; gap: 16px 24px; padding: 18px 24px; border-top: 1px solid var(--line) }
+.job-controls label { width: 144px }
+.job-estimate { display: grid; margin-left: 4px }
+.job-estimate small { font-size: 12px }
+.job-estimate small:first-child { font-weight: 550; color: var(--body) }
+@container (min-width: 930px) {
+  .relay-search { grid-template-columns: repeat(12, minmax(0,1fr)) }
+  .relay-search label, .relay-search button { grid-column: span 2 }
+  .relay-search label:has([name="binding"],[name="path"],[name="value"]) { grid-column: span 4 }
+  .relay-search label:has([type="datetime-local"]) { grid-column: span 3 }
+}
+@container (max-width: 920px) {
+  .relay-actions small { order: 1; width: 100% }
+  @media (min-width: 641px) {
+    :is(.relay-preview,.jobs,.disabled-events) :is(table,tbody) { display: block }
+    :is(.relay-preview,.jobs,.disabled-events) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+    :is(.jobs,.disabled-events) tbody tr {
+      display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px;
+      padding: 14px 18px; border-top: 1px solid var(--line);
+    }
+    .jobs .job-items tbody tr { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    :is(.jobs,.disabled-events) tbody tr td { padding: 0; border: 0; min-width: 0 }
+    .disabled-events tbody tr { position: relative }
+    .disabled-events td:last-child { position: absolute; top: 10px; right: 7px }
+    .disabled-events .event-ref { min-width: 0 }
+    .relay-preview tbody tr { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--line) }
+    .relay-preview td { flex: 1; padding: 0; border: 0; min-width: 0 }
+    .relay-preview td:first-child { flex-basis: 100% }
+    :is(.relay-preview,.disabled-events) td:not(:first-child)::before, .jobs td::before {
+      display: block; content: attr(data-column); color: var(--muted); font-size: 12px; margin-bottom: 4px;
+    }
+  }
+}
+@container (max-width: 520px) {
+  .relay-search { padding: 16px; gap: 12px }
+  .relay-search label:has([type="datetime-local"],[name="path"],[name="value"]) { grid-column: 1 / -1 }
+  .relay-actions { padding: 12px 16px }
+  .relay-actions .buttons { width: 100% }
+  .relay-actions button { flex: 1; white-space: nowrap }
+  .relay-preview .card-title small { font-size: 12px }
+  .job-counts { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@container (max-width: 620px) {
+  .job-created { width: 100%; order: 2 }
+  .job-id, .job-note, .job-summary .job-progress { margin-inline: 16px }
+  .job-summary .selection { grid-template-columns: 1fr; margin: 14px 16px; padding: 12px }
+  .job-counts { padding-inline: 16px }
+  .job-controls { padding: 16px }
+  .job-controls form, .job-controls .buttons { width: 100% }
+  .job-controls label, .job-controls .buttons button { flex: 1 }
+  .job-estimate { width: 100%; margin: 0 }
+  .jobs .footnote { padding-inline: 16px }
+}
+
+@media (max-width: 1050px) {
+  :root { --nav: 208px; --gutter: 22px }
+  aside { padding: 0 10px }
+  .stats { gap: 12px }
+  .stat { padding: 16px }
+  .account { gap: 6px }
+  header { gap: 10px }
+  td, th { padding-inline: 14px }
+}
+@media (max-width: 840px) {
+  #menu { display: inline-flex }
+  #surface { margin: 0 }
+  aside { display: none; width: 225px }
+  .expanded aside { display: flex; box-shadow: 0 0 0 100vw #06132f55 }
+  .expanded #surface::after { position: fixed; inset: 0; content: ''; z-index: 1 }
+  header { height: 62px }
+  #lookup { width: min(300px,47%) }
+  main { padding-top: 25px }
+}
+@media (max-width: 640px) {
+  :root { --gutter: 15px }
+  header { gap: 6px }
+  header .service, kbd { display: none }
+  #lookup { flex: 1; width: auto; min-width: 0 }
+  .login-panel { padding: 25px }
+  h1 { font-size: 24px }
+  .heading { gap: 14px }
+  .stats, dl { grid-template-columns: 1fr }
+  .stat { display: grid; grid-template-columns: 1fr auto; text-align: left; row-gap: 0 }
+  .stat strong { margin: 0; grid-row: 1 / span 2; grid-column: 2; font-size: 29px }
+  .stat-label > svg { display: none }
+  .stat small { margin-left: 44px }
+  .filters label { flex: 1 1 148px }
+  .filters label:has([type="datetime-local"]) { flex: 1 1 100% }
+  .card-title, dl { padding: 16px }
+  table, tbody, tr { display: block }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  tbody tr { padding: 14px 16px; border-top: 1px solid var(--line); position: relative }
+  tbody tr td, tbody tr td:first-child, tbody tr td:last-child {
+    display: flex; padding: 5px 0; gap: 12px; justify-content: space-between;
+    align-items: center; border: 0; overflow-wrap: anywhere;
+  }
+  tbody td:not(:first-child)::before { content: attr(data-column); color: var(--muted); font-size: 12px }
+  tbody td[data-column=""] { position: absolute; right: 7px; top: 10px }
+  .event-ref { min-width: 0; max-width: calc(100% - 25px) }
+  .reason { text-align: right }
+  .uuid { padding-inline: 16px }
+  dl { gap: 12px }
+  .failure { margin: 0 16px 16px }
+  .relay-id, .relay-receipt a { max-width: 100% }
+  .relay-key { text-align: right }
+  .relay-preview td time { width: auto }
+  .relay-preview td:not(:first-child)::before, .relay-receipt td:not(:first-child)::before { flex: none }
+  .relay-receipt tbody tr td { align-items: start; flex-direction: column; gap: 3px }
+  .relay-receipt tbody tr td:first-child::before { content: attr(data-column); font-size: 12px; color: var(--muted) }
+  .jobs td { flex-wrap: wrap }
+  .jobs table .job-progress { justify-content: flex-end; flex: 1; max-width: 65% }
+  .jobs table time { white-space: normal }
+  .jobs tbody tr td:first-child::before { content: attr(data-column); font-size: 12px; color: var(--muted) }
+  .jobs .link { max-width: 100% }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+}

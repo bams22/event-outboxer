@@ -11,6 +11,7 @@ package io.github.bams22.outboxer.relay.stream;
 
 import io.github.bams22.outboxer.api.publish.OutboxEventPublisher;
 import io.github.bams22.outboxer.api.publish.PublishRequest;
+import io.github.bams22.outboxer.domain.EventType;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import java.util.Collection;
 import java.util.List;
@@ -54,6 +55,10 @@ public final class DefaultStreamOutboxPublisher implements StreamOutboxPublisher
                         : StreamPayloadEncoder.DEFAULT_CONTENT_TYPE;
     }
 
+    boolean publishesThrough(OutboxEventPublisher publisher) {
+        return outboxEventPublisher == publisher;
+    }
+
     @Override
     public UUID publish(String binding, @Nullable String key, Object payload) {
         return publish(StreamOutboxMessage.of(binding, key, payload));
@@ -68,15 +73,18 @@ public final class DefaultStreamOutboxPublisher implements StreamOutboxPublisher
 
     @Override
     public List<UUID> publishAll(Collection<StreamOutboxMessage> messages) {
+        return publishAll(StreamEnvelope.EVENT_TYPE, messages);
+    }
+
+    List<UUID> publishAll(
+            EventType<StreamEnvelope> type, Collection<StreamOutboxMessage> messages) {
         Objects.requireNonNull(messages, "messages must not be null");
         return outboxEventPublisher.publishAll(
                 messages.stream()
                         .map(
                                 message ->
                                         PublishRequest.of(
-                                                StreamEnvelope.EVENT_TYPE,
-                                                toEnvelope(message),
-                                                scopedOptions(message)))
+                                                type, toEnvelope(message), scopedOptions(message)))
                         .toList());
     }
 

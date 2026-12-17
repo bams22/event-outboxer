@@ -29,6 +29,16 @@ public class StreamRelayProperties {
     private boolean enabled = true;
 
     /**
+     * Opt-in administration of stored relay messages.
+     */
+    private final Admin admin = new Admin();
+
+    /**
+     * Optional bulk delivery worker and operator limits.
+     */
+    private final Bulk bulk = new Bulk();
+
+    /**
      * Kafka output bindings allowed by the built-in acknowledged sender. Each must explicitly
      * select a Kafka binder and configure producer.sync=true. Other binders require an
      * AcknowledgedStreamSender bean that awaits their publisher confirms.
@@ -55,4 +65,45 @@ public class StreamRelayProperties {
      * payloads use the encoder's own content type instead.
      */
     private String defaultContentType = StreamPayloadEncoder.DEFAULT_CONTENT_TYPE;
+
+    /**
+     * Administration settings for deployments with relay storage and transaction support.
+     */
+    @Getter
+    @Setter
+    public static class Admin {
+        /**
+         * Enable search and republishing for the installed admin surfaces.
+         */
+        private boolean enabled;
+    }
+
+    /**
+     * Limits apply independently to the bulk stream of each saved binding.
+     */
+    @Getter
+    @Setter
+    public static class Bulk {
+        /**
+         * Register the isolated handler and enable background processing on worker instances.
+         */
+        private boolean enabled;
+
+        /**
+         * Initial number of bulk delivery attempts per second.
+         */
+        private int defaultRate = 50;
+
+        /**
+         * Largest number of bulk delivery attempts per second an operator may request.
+         */
+        private int maxRate = 500;
+
+        void validate() {
+            if (defaultRate < 1 || maxRate < defaultRate) {
+                throw new IllegalArgumentException(
+                        "event-outboxer.relay.stream.bulk requires 1 <= default-rate <= max-rate");
+            }
+        }
+    }
 }

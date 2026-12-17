@@ -9,8 +9,11 @@
  */
 package io.github.bams22.outboxer.storage.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
+import io.github.bams22.outboxer.spi.WorkerStatus;
 import io.github.bams22.outboxer.spi.contracts.AbstractWorkerRegistryContractTest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -18,6 +21,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 class PostgresWorkerRegistryIT extends AbstractWorkerRegistryContractTest {
 
@@ -30,6 +34,22 @@ class PostgresWorkerRegistryIT extends AbstractWorkerRegistryContractTest {
     protected WorkerRegistry newRegistry() {
         return new PostgresWorkerRegistry(
                 PostgresTestEnvironment.connectionSupplier(), PostgresStorageProperties.defaults());
+    }
+
+    @Test
+    void diagnosticsFollowDatabaseHeartbeatAndGracefulStop() {
+        WorkerId id = new WorkerId("live");
+        registry.register(workerInfo(id, "host"));
+        var info = registry.findById(id).orElseThrow();
+        Instant stale = Instant.parse("2020-01-01T12:00:00Z");
+        backdateHeartbeat(id, stale);
+        assertThat(registry.findAllStatus()).containsExactly(new WorkerStatus(info, stale, false));
+
+        registry.heartbeat(id, Instant.EPOCH);
+        registry.markGracefulStop(id);
+        var stopping = registry.findAllStatus().getFirst();
+        assertThat(stopping.lastHeartbeat()).isAfter(stale);
+        assertThat(stopping.gracefulStop()).isTrue();
     }
 
     /**

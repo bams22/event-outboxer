@@ -34,9 +34,11 @@ import io.github.bams22.outboxer.domain.exception.InvariantViolationException;
 import io.github.bams22.outboxer.spi.Clock;
 import io.github.bams22.outboxer.spi.EntityLocker;
 import io.github.bams22.outboxer.spi.EventSerializer;
+import io.github.bams22.outboxer.spi.EventSerializerRegistry;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.spi.OutboxTracer;
+import io.github.bams22.outboxer.spi.RelayAdmin;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
 import io.github.bams22.outboxer.spring.executor.HandlerExecutorFactory;
 import io.github.bams22.outboxer.spring.lifecycle.OutboxSmartLifecycle;
@@ -51,20 +53,30 @@ import io.github.bams22.outboxer.spring.storage.PostgresStorageAutoConfiguration
 import io.github.bams22.outboxer.spring.tracing.MicrometerTracingAutoConfiguration;
 import io.github.bams22.outboxer.spring.tracing.OtelTracingAutoConfiguration;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.context.properties.source.IterableConfigurationPropertySource;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.task.TaskDecorator;
 import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
 import org.springframework.util.ClassUtils;
@@ -95,6 +107,42 @@ import org.springframework.util.ClassUtils;
         havingValue = "true",
         matchIfMissing = true)
 public class OutboxEngineAutoConfiguration {
+
+    private static final ConfigurationPropertyName TYPE_RETENTION =
+            ConfigurationPropertyName.of("event-outboxer.retention.disabled-older-than-per-type");
+    // Underscores become dots. Also reject keys with extra separators at word boundaries
+    // that would otherwise be silently ignored and leave the global window in force.
+    private static final Pattern SPLIT_TYPE_RETENTION =
+            Pattern.compile(
+                    "event\\.?outboxer\\.retention\\.disabled\\.?older\\.?than\\.?per\\.?type\\.");
+
+    /**
+     * Spring normalizes direct environment keys before binding a map. An exemption for
+     * ORDER_CREATED could otherwise target order.created and let the default delete the original.
+     */
+    @Autowired
+    void validateRetentionSources(ConfigurableEnvironment environment) {
+        for (var source : ConfigurationPropertySources.get(environment)) {
+            if (!(source.getUnderlyingSource() instanceof SystemEnvironmentPropertySource)
+                    || !(source instanceof IterableConfigurationPropertySource variables)) {
+                continue;
+            }
+            for (var name : variables) {
+                if (TYPE_RETENTION.isAncestorOf(name)
+                        || SPLIT_TYPE_RETENTION
+                                .matcher(name.toString().replace("-", ""))
+                                .lookingAt()) {
+                    var property = variables.getConfigurationProperty(name);
+                    throw new IllegalArgumentException(
+                            (property == null ? name : property.getOrigin())
+                                    + " cannot preserve the exact event type in "
+                                    + TYPE_RETENTION
+                                    + ". Use YAML with a value placeholder or"
+                                    + " SPRING_APPLICATION_JSON.");
+                }
+            }
+        }
+    }
 
     @Bean
     @ConditionalOnMissingBean
@@ -306,6 +354,28 @@ public class OutboxEngineAutoConfiguration {
         return publisher.client();
     }
 
+    /**
+     * Expose the engine's resolved formats for reading relay envelopes. Automatic administration
+     * requires the publisher wired to this engine's store and transaction.
+     */
+    @Bean
+    @Conditional(RelayInfrastructureCondition.class)
+    @ConditionalOnMissingBean(RelayAdmin.class)
+    EventSerializerRegistry outboxRelaySerializerRegistry(
+            OutboxSerializers serializers,
+            DefaultPublisher defaults,
+            OutboxEventPublisher publisher) {
+        if (defaults.client() != publisher) {
+            throw new IllegalStateException(
+                    "A custom OutboxEventPublisher requires a matching RelayAdmin");
+        }
+        var all = new ArrayList<EventSerializer>();
+        all.add(serializers.write());
+        all.addAll(serializers.readOnly());
+        all.addAll(serializers.writePerType().values());
+        return EventSerializerRegistry.of(all);
+    }
+
     @Bean("outboxEventTracker")
     @ConditionalOnMissingBean(OutboxEventTracker.class)
     OutboxEventTracker configuredTracker(DefaultTracker tracker) {
@@ -486,13 +556,45 @@ public class OutboxEngineAutoConfiguration {
                 .build();
     }
 
-    private static RetentionConfig mapRetention(OutboxProperties.Retention r) {
-        return RetentionConfig.builder()
-                .archiveOlderThan(r.getArchiveOlderThan())
-                .disabledOlderThan(r.getDisabledOlderThan())
-                .batchSize(r.getBatchSize())
-                .interval(r.getInterval())
-                .build();
+    static RetentionConfig mapRetention(OutboxProperties.Retention r) {
+        var builder =
+                RetentionConfig.builder()
+                        .archiveOlderThan(r.getArchiveOlderThan())
+                        .disabledOlderThan(r.getDisabledOlderThan())
+                        .batchSize(r.getBatchSize())
+                        .interval(r.getInterval());
+        r.getDisabledOlderThanPerType()
+                .forEach(
+                        (type, value) ->
+                                builder.disabledOlderThanForType(
+                                        type, disabledWindow(type, value)));
+        return builder.build();
+    }
+
+    private static Duration disabledWindow(String type, String value) {
+        String text = value.strip();
+        if ("off".equalsIgnoreCase(text)) {
+            return Duration.ZERO;
+        }
+        String message =
+                "event-outboxer.retention.disabled-older-than-per-type."
+                        + type
+                        + " must be a positive duration with a unit (e.g. 7d) or the quoted string"
+                        + " \"off\"";
+        // Spring treats a bare number as milliseconds, which could expire events unintentionally.
+        if (text.isEmpty() || Character.isDigit(text.charAt(text.length() - 1))) {
+            throw new IllegalArgumentException(message);
+        }
+        Duration age;
+        try {
+            age = DurationStyle.detectAndParse(text);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(message, ex);
+        }
+        if (!age.isPositive()) {
+            throw new IllegalArgumentException(message);
+        }
+        return age;
     }
 
     private static DispatcherConfig mapDispatcher(OutboxProperties.Dispatcher d) {

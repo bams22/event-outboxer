@@ -15,6 +15,7 @@ import io.github.bams22.outboxer.domain.exception.WorkerRegistryException;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.WorkerRegistry;
+import io.github.bams22.outboxer.spi.WorkerStatus;
 import io.github.bams22.outboxer.storage.postgres.internal.FlatMapJson;
 import io.github.bams22.outboxer.storage.postgres.internal.JsonbHandler;
 import io.github.bams22.outboxer.storage.postgres.internal.OutboxJdbcRunner;
@@ -96,7 +97,7 @@ public final class PostgresWorkerRegistry implements WorkerRegistry {
                         + tables.workers()
                         + " WHERE worker_id = ?";
         this.sqlFindAll =
-                "SELECT worker_id, host, pid, started_at, last_heartbeat, metadata "
+                "SELECT worker_id, host, pid, started_at, last_heartbeat, graceful_stop, metadata "
                         + "FROM "
                         + tables.workers();
     }
@@ -302,6 +303,22 @@ public final class PostgresWorkerRegistry implements WorkerRegistry {
                     sqlFindAll, ParameterBinder.EMPTY, PostgresWorkerRegistry::readWorkerInfo);
         } catch (SQLException ex) {
             throw new WorkerRegistryException("findAll failed", ex);
+        }
+    }
+
+    @Override
+    public List<WorkerStatus> findAllStatus() {
+        try {
+            return jdbc.queryList(
+                    sqlFindAll,
+                    ParameterBinder.EMPTY,
+                    rs ->
+                            new WorkerStatus(
+                                    readWorkerInfo(rs),
+                                    rs.getTimestamp("last_heartbeat").toInstant(),
+                                    rs.getBoolean("graceful_stop")));
+        } catch (SQLException ex) {
+            throw new WorkerRegistryException("findAllStatus failed", ex);
         }
     }
 

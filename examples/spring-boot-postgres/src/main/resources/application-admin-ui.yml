@@ -1,0 +1,15 @@
+# Local demo only. Set both variables before starting the application.
+server:
+  address: 127.0.0.1
+
+event-outboxer:
+  storage:
+    archive-enabled: true
+  admin:
+    ui:
+      enabled: true
+      auth:
+        mode: BASIC
+        basic:
+          username: ${OUTBOX_ADMIN_USERNAME}
+          password: ${OUTBOX_ADMIN_PASSWORD}

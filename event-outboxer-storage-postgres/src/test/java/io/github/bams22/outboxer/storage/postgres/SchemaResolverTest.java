@@ -22,6 +22,9 @@ class SchemaResolverTest {
         assertThat(r.events()).isEqualTo("event_outboxer.events");
         assertThat(r.workers()).isEqualTo("event_outboxer.workers");
         assertThat(r.archive()).isEqualTo("event_outboxer.event_archive");
+        assertThat(r.relayRequests()).isEqualTo("event_outboxer.relay_requests");
+        assertThat(r.relayJobs()).isEqualTo("event_outboxer.relay_jobs");
+        assertThat(r.relayJobItems()).isEqualTo("event_outboxer.relay_job_items");
     }
 
     @Test
@@ -37,5 +40,8 @@ class SchemaResolverTest {
         assertThat(r.events()).isEqualTo("myapp.ob_events");
         assertThat(r.workers()).isEqualTo("myapp.ob_workers");
         assertThat(r.archive()).isEqualTo("myapp.ob_event_archive");
+        assertThat(r.relayRequests()).isEqualTo("myapp.ob_relay_requests");
+        assertThat(r.relayJobs()).isEqualTo("myapp.ob_relay_jobs");
+        assertThat(r.relayJobItems()).isEqualTo("myapp.ob_relay_job_items");
     }
 }

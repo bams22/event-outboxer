@@ -11,6 +11,11 @@ package io.github.bams22.outboxer.admin.rest;
 
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
+import io.github.bams22.outboxer.spi.RelayAdmin;
+import io.github.bams22.outboxer.spi.RelayJobs;
+import java.util.Arrays;
+import org.springframework.aop.framework.Advised;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -82,6 +87,21 @@ public class OutboxAdminRestAutoConfiguration {
     public SmartInitializingSingleton outboxAdminRestSecurityCheck(
             ListableBeanFactory beanFactory, OutboxAdminRestProperties properties) {
         return () -> {
+            boolean relayOperations =
+                    beanFactory.getBeanProvider(RelayAdmin.class).getIfAvailable() != null
+                            || beanFactory.getBeanProvider(RelayJobs.class).getIfAvailable()
+                                    != null;
+            if (relayOperations
+                    && (!properties.isEnforceAuthority()
+                            || !org.springframework.util.StringUtils.hasText(
+                                    properties.getRequiredAuthority())
+                            || !isSecured(
+                                    beanFactory,
+                                    beanFactory.getBean(OutboxAdminController.class)))) {
+                throw new IllegalStateException(
+                        "Stream relay administration requires secured admin REST with"
+                                + " @EnableMethodSecurity and enforced authority");
+            }
             if (!properties.isEnforceAuthority()) {
                 return;
             }
@@ -102,5 +122,19 @@ public class OutboxAdminRestAutoConfiguration {
                             + " accept an unprotected admin API.");
             }
         };
+    }
+
+    /**
+     * Verify the actual pre-authorize advice on the controller, including custom configurations.
+     * Required for the embedded UI and the optional relay operations.
+     */
+    public static boolean isSecured(BeanFactory beans, OutboxAdminController controller) {
+        if (!(controller instanceof Advised advised)
+                || !beans.containsBean(PRE_AUTHORIZE_INTERCEPTOR_BEAN)) {
+            return false;
+        }
+        Object guard = beans.getBean(PRE_AUTHORIZE_INTERCEPTOR_BEAN);
+        return Arrays.stream(advised.getAdvisors())
+                .anyMatch(advisor -> advisor.getAdvice() == guard);
     }
 }

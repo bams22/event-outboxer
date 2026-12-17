@@ -7,7 +7,50 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
-Nothing yet.
+### Upgrade
+- Plan [V011–V014](docs/STORAGE.md#relay-administration-rollout) before
+  upgrading PostgreSQL deployments. They add partial relay indexes,
+  request receipts and bulk job tables. The index builds can block
+  writes even when relay administration is off.
+- [V015 and V016](docs/STORAGE.md#disabled-retention-rollout) add
+  `disabled_at` and two partial indexes. Allow for blocked writes.
+  Pause automatic `DISABLED` cleanup on older instances before
+  upgrading. To resume on 0.12, check that the runtime role can read
+  `relay_job_items.event_id` and `status` when that table exists. Custom
+  `OutboxAdmin` adapters need `DisabledRetention` for this option.
+
+### Added
+- [Per-type recovery windows](docs/CONFIGURATION.md#event-outboxerretention)
+  for `DISABLED` events. Set `retention.disabled-older-than-per-type`
+  to override the default duration or exempt a type with `"off"`.
+  Admin event views show when the event entered `DISABLED`.
+- [Embedded admin UI](docs/modules/event-outboxer-admin-ui.md) for Spring
+  MVC applications. Opt in with an isolated Basic account or the
+  application's existing token authentication and REST authority.
+- [Stream Relay](docs/STREAM_RELAY_ADMIN.md) in the console and secured
+  REST API. Enable `event-outboxer.relay.stream.admin.enabled` to search
+  by binding, time and JSON field, then queue selected archive copies
+  with new IDs. Originals stay archived. Retrying a confirmed request
+  returns the same receipt for seven days.
+- [Bulk relay jobs](docs/STREAM_RELAY_ADMIN.md#bulk-jobs) prepare a full
+  archive selection in the background. Review the count and estimate
+  before starting. Pause, resume, change the speed or cancel the job.
+  One rate limit per binding covers all participating workers and
+  retries. Enable `event-outboxer.relay.stream.bulk.enabled` on the API
+  and workers. Defaults are 50 attempts/s with a configurable ceiling
+  of 500/s.
+- [Admin REST](docs/modules/event-outboxer-admin-rest.md) can read queue
+  totals, worker heartbeats and paginated archive entries. Archive lookup
+  by ID can now target the archived row even when the active ID is in use.
+
+### Changed
+- Automatic `disabled-older-than` cleanup counts from the latest
+  transition into `DISABLED`. Existing disabled rows get a full window
+  from migration time. Manual purge and bulk re-enable keep their
+  creation-time filters.
+- REST event responses include priority and trace context. Active rows
+  include claim details, and archive rows include scheduled time and
+  the last failure reason. Restrict access to trusted administrators.
 
 
 ## [0.11.0] — 2026-12-16

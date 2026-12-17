@@ -72,6 +72,19 @@ poller wake-up as an *after-commit* synchronization, so a locally
 published event is picked up milliseconds after commit and never on
 rollback.
 
+For [Stream Relay administration](../STREAM_RELAY_ADMIN.md), the
+PostgreSQL configuration supplies `RelayStore` and `RelayTransaction`.
+Republishing uses a local JDBC transaction on the resolved outbox data
+source, including a dedicated `@OutboxDataSource`. The starter leaves
+the application's transaction manager in place.
+
+[Bulk relay jobs](../STREAM_RELAY_ADMIN.md#enable-and-roll-out) also
+use `RelayJobStore` and `RelayJobStore.Transaction` on that data
+source. Enable `event-outboxer.relay.stream.bulk.enabled` on the
+serving instances and participating workers. A publish-only instance
+can serve the API. At least one worker must run the scheduler to
+prepare selections, enqueue copies and clean up terminal jobs.
+
 The PG lockers get the **unwrapped** raw `DataSource` — their
 acquire/release must run autocommit outside the caller's transaction
 ([ADR-0022](../adr/0022-lease-table-postgres-entity-locker.md)).
@@ -212,7 +225,7 @@ defaults and startup-validated invariants is
 | `publisher.no-transaction-policy` | `FAIL` (default) / `IGNORE` |
 | `tracker.poll-interval` | pause between lookups of `OutboxEventTracker.await` (default `200ms`) |
 | `metrics.*`, `tracing.*`, `health.probe-groups` | observability |
-| `retention.*` | opt-in archive/`DISABLED` cleanup (off by default) |
+| `retention.*` | [Opt-in cleanup](../CONFIGURATION.md#event-outboxerretention) of archive and `DISABLED` rows with per-type recovery windows for `DISABLED` |
 
 The retry/backoff policy lives in the same tree —
 `event-types.defaults.failure.*` / `event-types.overrides.<TYPE>.failure.*`

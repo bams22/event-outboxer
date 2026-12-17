@@ -31,6 +31,7 @@ import io.github.bams22.outboxer.domain.PendingEvent;
 import io.github.bams22.outboxer.domain.SerializedPayload;
 import io.github.bams22.outboxer.domain.WorkerId;
 import io.github.bams22.outboxer.spi.ClaimRequest;
+import io.github.bams22.outboxer.spi.DispatchGate;
 import io.github.bams22.outboxer.spi.EventSerializerRegistry;
 import io.github.bams22.outboxer.spi.EventStore;
 import io.github.bams22.outboxer.storage.inmemory.InMemoryEventStore;
@@ -217,6 +218,85 @@ class HandlerDispatcherOutcomeContractTest {
     // fixture
     // ---------------------------------------------------------------------------------------------
 
+    @Test
+    void admissionCanDeferWithoutConsumingAttemptsOrCallingTheHandler() {
+        var claim = saveAndClaim();
+        var handler = new GatedHandler(() -> new DispatchGate.Defer(Duration.ofMillis(100)));
+        dispatcher(handler).dispatch(claim);
+        Event after = store.findById(claim.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(EventStatus.PENDING);
+        assertThat(after.runAt()).isEqualTo(NOW.plusMillis(100));
+        assertThat(after.attempts()).isZero();
+        assertThat(handler.calls).isZero();
+    }
+
+    @Test
+    void admissionOutageFailsClosedAndDoesNotExhaustTheAttemptBudget() {
+        var claim = saveAndClaim();
+        var handler =
+                new GatedHandler(
+                        () -> {
+                            throw new IllegalStateException("quota unavailable");
+                        });
+        dispatcher(handler).dispatch(claim);
+        Event after = store.findById(claim.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(EventStatus.PENDING);
+        assertThat(after.runAt()).isAfter(NOW);
+        assertThat(after.attempts()).isZero();
+        assertThat(handler.calls).isZero();
+    }
+
+    @Test
+    void alreadyCompletedClaimFinalizesWithoutAnotherDelivery() {
+        var claim = saveAndClaim();
+        var handler = new GatedHandler(() -> DispatchGate.Result.COMPLETE);
+        dispatcher(handler).dispatch(claim);
+        assertThat(store.findById(claim.id())).isEmpty();
+        assertThat(handler.calls).isZero();
+    }
+
+    @Test
+    void gateCanAdmitOrRejectAClaimPermanently() {
+        var allowed = saveAndClaim();
+        var handler = new GatedHandler(() -> DispatchGate.Result.PROCEED);
+        dispatcher(handler).dispatch(allowed);
+        assertThat(handler.calls).isOne();
+        assertThat(store.findById(allowed.id())).isEmpty();
+        var rejected = saveAndClaim();
+        var reject = new GatedHandler(() -> DispatchGate.Result.REJECT);
+        dispatcher(reject).dispatch(rejected);
+        assertThat(reject.calls).isZero();
+        assertThat(store.findById(rejected.id()).orElseThrow().status())
+                .isEqualTo(EventStatus.DISABLED);
+    }
+
+    private static class GatedHandler implements DispatchGate<String> {
+        private final java.util.function.Supplier<Decision> decisions;
+        private int calls;
+
+        GatedHandler(java.util.function.Supplier<Decision> decisions) {
+            this.decisions = decisions;
+        }
+
+        @Override
+        public EventType<String> type() {
+            return EventType.of(TYPE, String.class);
+        }
+
+        @Override
+        public Decision admit(ClaimedEvent claim, WorkerId worker, String payload) {
+            assertThat(worker).isEqualTo(WORKER);
+            assertThat(claim.eventType()).isEqualTo(TYPE);
+            return decisions.get();
+        }
+
+        @Override
+        public EventOutcome handle(EventContext ctx, String payload) {
+            calls++;
+            return EventOutcome.success();
+        }
+    }
+
     private HandlerDispatcher dispatcher(EventOutcome outcome, FailureHandler<String> chain) {
         EventHandler<String> handler =
                 new EventHandler<String>() {
@@ -235,6 +315,10 @@ class HandlerDispatcherOutcomeContractTest {
                         return chain;
                     }
                 };
+        return dispatcher(handler);
+    }
+
+    private HandlerDispatcher dispatcher(EventHandler<String> handler) {
         OutboxListener listener =
                 new OutboxListener() {
                     @Override

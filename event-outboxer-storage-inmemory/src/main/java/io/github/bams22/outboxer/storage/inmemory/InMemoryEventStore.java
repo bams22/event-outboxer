@@ -246,6 +246,7 @@ public final class InMemoryEventStore implements EventStore {
             if (!matchesClaim(row, workerId, claimedVersion)) {
                 return false;
             }
+            row.disabledAt = clock.now();
             row.status = EventStatus.DISABLED;
             row.claimedBy = null;
             row.claimedAt = null;
@@ -478,17 +479,23 @@ public final class InMemoryEventStore implements EventStore {
     // helpers
     // ---------------------------------------------------------------------------------------------
 
-    /** Backing rows, exposed for {@link InMemoryOutboxAdmin} in this package. */
+    /**
+     * Backing rows, exposed for {@link InMemoryOutboxAdmin} in this package.
+     */
     ConcurrentMap<UUID, EventRow> rows() {
         return rows;
     }
 
-    /** Clock this store stamps rows with, exposed for {@link InMemoryOutboxAdmin}. */
+    /**
+     * Clock this store stamps rows with, exposed for {@link InMemoryOutboxAdmin}.
+     */
     Clock clock() {
         return clock;
     }
 
-    /** Must be called under {@code synchronized (row)}. */
+    /**
+     * Must be called under {@code synchronized (row)}.
+     */
     private static boolean matchesClaim(EventRow row, WorkerId workerId, long claimedVersion) {
         return row.status == EventStatus.PROCESSING
                 && workerId.equals(row.claimedBy)
@@ -515,6 +522,7 @@ public final class InMemoryEventStore implements EventStore {
         Instant runAt;
         @Nullable WorkerId claimedBy;
         @Nullable Instant claimedAt;
+        @Nullable Instant disabledAt;
         @Nullable String lastFailReason;
         long version;
         final @Nullable String dedupKey;
@@ -559,7 +567,8 @@ public final class InMemoryEventStore implements EventStore {
                     lastFailReason,
                     traceContext,
                     version,
-                    dedupKey);
+                    dedupKey,
+                    disabledAt);
         }
 
         ClaimedEvent toClaimed() {

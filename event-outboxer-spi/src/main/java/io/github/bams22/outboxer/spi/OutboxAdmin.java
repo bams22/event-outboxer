@@ -31,15 +31,14 @@ import org.jspecify.annotations.Nullable;
  * <ul>
  *   <li>{@link #reenable(UUID)} applies only to {@code DISABLED} rows: back to {@code PENDING},
  *       {@code attempts} reset to zero (an operator re-enabling after a fix expects a fresh retry
- *       budget), {@code version} bumped, {@code run_at = now}.
- *   <li>{@link #purgeDisabled} filters by {@code created_at} — the schema does not record the
- *       moment of disabling, so retention age is approximated by event age.
+ *       budget), {@code version} bumped, {@code run_at = now} and {@code disabled_at} cleared.
+ *   <li>{@link #purgeDisabled} retains the manual filter by {@code created_at}.
+ *       Automatic cleanup uses {@link DisabledRetention} and the current disabling time.
  *   <li>{@link #replayFromArchive} moves an archived row back into the hot table as a fresh {@code
  *       PENDING} event (attempts 0, version advanced when known, {@code created_at = now}, {@code run_at = now},
  *       {@code last_fail_reason = "replayed from archive"}) so it executes again (ADR-0033). The
- *       replay is a new lifecycle, so it starts a new retention clock: with the original publish
- *       time an event archived long ago would be purged by the next {@link #purgeDisabled} sweep
- *       and would page last in {@link #findByStatus}. A replay that cannot proceed leaves the
+ *       replay starts a new lifecycle for creation-time filters and {@link #findByStatus}.
+ *       A replay that cannot proceed leaves the
  *       archive row untouched and says why: {@link ReplayOutcome#ID_IN_USE} when the hot table
  *       already holds the event's id.
  *   <li>Every bulk operation takes a {@code limit} and is expected to run as a single bounded
@@ -68,6 +67,37 @@ public interface OutboxAdmin {
      * @throws EventStoreException if the query fails
      */
     Optional<ArchivedEvent> findInArchive(UUID id);
+
+    /**
+     * Whether this adapter can page the archive. An unsupported listing and a supported but empty
+     * archive both yield an empty page from {@link #findArchived}.
+     */
+    default boolean supportsArchiveListing() {
+        return false;
+    }
+
+    /**
+     * Read archived events in descending {@code (archived_at, id)} order. Listing and bulk replay
+     * walk in opposite directions, so each operation needs its own cursor.
+     *
+     * @param eventType optional exact type filter
+     * @param archivedAfter optional exclusive lower bound on archive time
+     * @param archivedBefore optional exclusive upper bound on archive time
+     * @param limit maximum rows to return
+     * @param after last row of the previous page, or {@code null} for the newest page
+     * @return the matching page, empty for adapters without archive listing
+     * @throws IllegalArgumentException if the limit is non-positive or the bounds are out of order
+     * @throws EventStoreException if the query fails
+     */
+    default List<ArchivedEvent> findArchived(
+            @Nullable String eventType,
+            @Nullable Instant archivedAfter,
+            @Nullable Instant archivedBefore,
+            int limit,
+            @Nullable ArchiveCursor after) {
+        requireArchiveWindow(archivedAfter, archivedBefore, limit);
+        return List.of();
+    }
 
     /**
      * Return a {@code DISABLED} event to {@code PENDING} with a fresh attempts budget.
@@ -162,26 +192,21 @@ public interface OutboxAdmin {
             @Nullable Instant archivedBefore,
             int limit,
             @Nullable ArchiveCursor after) {
-        requireReplayAllArguments(eventType, archivedAfter, archivedBefore, limit);
+        Objects.requireNonNull(eventType, "eventType must not be null");
+        requireArchiveWindow(archivedAfter, archivedBefore, limit);
         return new ReplayAllResult(0, 0, null);
     }
 
     /**
-     * Argument checks of {@link #replayAllFromArchive} — part of the contract, not of any one
-     * adapter, so the archive-less default above rejects a bad call exactly as a real adapter does
-     * instead of hiding it behind its zero result.
+     * The archive-less defaults validate windows and page sizes like an adapter with an archive.
      *
      * <p>The window bounds are both exclusive, so a lower bound that is not strictly below the
      * upper one cannot match a row. That is reported rather than answered: a UI with its two date
      * pickers swapped would otherwise return "nothing to replay" for an incident window, which an
      * operator reads as "already done".
      */
-    private static void requireReplayAllArguments(
-            String eventType,
-            @Nullable Instant archivedAfter,
-            @Nullable Instant archivedBefore,
-            int limit) {
-        Objects.requireNonNull(eventType, "eventType must not be null");
+    private static void requireArchiveWindow(
+            @Nullable Instant archivedAfter, @Nullable Instant archivedBefore, int limit) {
         if (limit <= 0) {
             throw new IllegalArgumentException("limit must be positive, got " + limit);
         }
@@ -196,9 +221,13 @@ public interface OutboxAdmin {
         }
     }
 
-    /** Result of {@link #replayFromArchive(UUID)}. */
+    /**
+     * Result of {@link #replayFromArchive(UUID)}.
+     */
     enum ReplayOutcome {
-        /** The archive row moved back to the hot table as a fresh {@code PENDING} event. */
+        /**
+         * The archive row moved back to the hot table as a fresh {@code PENDING} event.
+         */
         REPLAYED,
         /**
          * The hot table already holds an event with this id — the application re-published the
@@ -206,7 +235,9 @@ public interface OutboxAdmin {
          * live event is the one to look at.
          */
         ID_IN_USE,
-        /** No archive row with that id (or the adapter has no archive). */
+        /**
+         * No archive row with that id (or the adapter has no archive).
+         */
         NOT_FOUND
     }
 

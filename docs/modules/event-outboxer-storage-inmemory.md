@@ -40,7 +40,7 @@ The module is still kept as a first-class artifact because:
 |---|---|
 | `InMemoryEventStore` | `EventStore` over a `ConcurrentHashMap`; per-row synchronized transitions; claim ordering (`priority DESC, runAt ASC`) and the claim-time dedup sweep (ADR-0037, uncapped) mirror the PostgreSQL queries. `markProcessed` removes the row — there is **no archive** |
 | `InMemoryWorkerRegistry` | `WorkerRegistry`; `findDead` treats `gracefulStop` as immediately dead, like the PG adapter |
-| `InMemoryOutboxAdmin` | `OutboxAdmin` over the store's rows; `findInArchive` is always empty and `purgeArchive` a no-op (no archive) |
+| `InMemoryOutboxAdmin` | `OutboxAdmin` and `DisabledRetention` over the store's rows. The store clock sets `disabledAt`, which re-enable clears. There is no archive, so `findInArchive` is empty and `purgeArchive` returns zero |
 | `InMemoryEntityLocker` | `EntityLocker` with TTL and a fencing token, matching the Redis locker's semantics |
 | `InMemoryConnectionSupplier` | Stub whose `get()`/`release()` throw — exists only to satisfy DI wiring that expects the `ConnectionSupplier` port |
 

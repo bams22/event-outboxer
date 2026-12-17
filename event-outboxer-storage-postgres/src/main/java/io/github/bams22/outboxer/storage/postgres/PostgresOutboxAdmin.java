@@ -20,27 +20,34 @@ import io.github.bams22.outboxer.domain.exception.EventStoreException;
 import io.github.bams22.outboxer.spi.AdminCursor;
 import io.github.bams22.outboxer.spi.ArchiveCursor;
 import io.github.bams22.outboxer.spi.ConnectionSupplier;
+import io.github.bams22.outboxer.spi.DisabledRetention;
+import io.github.bams22.outboxer.spi.DisabledRetentionPolicy;
 import io.github.bams22.outboxer.spi.MetricsSnapshotCache;
 import io.github.bams22.outboxer.spi.OutboxAdmin;
 import io.github.bams22.outboxer.storage.postgres.internal.EventRows;
 import io.github.bams22.outboxer.storage.postgres.internal.OutboxJdbcRunner;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 
 /**
- * PostgreSQL {@link OutboxAdmin}. Query shapes are documented in STORAGE.md §Admin operations;
- * {@code findByStatus} for {@code DISABLED} and both purge/reenable sweeps are served by the
- * partial index {@code idx_events_disabled_created_at} (migration V003).
+ * PostgreSQL {@link OutboxAdmin}. Manual operations filter and page by creation time (V003).
+ * Automatic cleanup uses the current disabling time (V015) and the partial indexes from V016.
  *
  * <p>A sibling of {@link PostgresEventStore} over the same schema, not a layer above it: the
  * operations here (a {@code DISABLED} row back to {@code PENDING}, an archive row back to the hot
@@ -65,13 +72,20 @@ import org.jspecify.annotations.Nullable;
  * surfaces as an {@link EventStoreException}.
  */
 @Slf4j
-public final class PostgresOutboxAdmin implements OutboxAdmin {
+public final class PostgresOutboxAdmin implements OutboxAdmin, DisabledRetention {
+
+    private static final Instant FIRST_PG_TIMESTAMP = Instant.parse("-004713-11-24T00:00:00Z");
+    private static final Instant LAST_PG_TIMESTAMP =
+            Instant.parse("+294276-12-31T23:59:59.999999Z");
 
     private static final String REENABLE_SET =
             " SET status = 'PENDING', attempts = 0, claimed_by = NULL, claimed_at = NULL, version ="
                     + " version + 1, last_fail_reason = 'reenabled by operator', run_at = now() ";
 
     private static final String REPLAY_REASON = "replayed from archive";
+    // A copy must have an active job and a fresh permit. Recovery starts from the original.
+    private static final String EXCLUDE_BULK =
+            " AND event_type <> '" + PostgresRelayStore.BULK_TYPE + "'";
 
     private final OutboxJdbcRunner jdbc;
     private final SchemaResolver tables;
@@ -134,10 +148,50 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
     }
 
     @Override
+    public boolean supportsArchiveListing() {
+        return true;
+    }
+
+    @Override
+    public List<ArchivedEvent> findArchived(
+            @Nullable String eventType,
+            @Nullable Instant archivedAfter,
+            @Nullable Instant archivedBefore,
+            int limit,
+            @Nullable ArchiveCursor after) {
+        requirePositive(limit);
+        requireWindow(archivedAfter, archivedBefore);
+        StringBuilder sql = new StringBuilder("SELECT " + ARCHIVE_COLUMNS + " FROM ");
+        sql.append(tables.archive()).append(" WHERE TRUE");
+        List<Object> params = new ArrayList<>();
+        if (eventType != null) {
+            sql.append(" AND event_type = ?");
+            params.add(eventType);
+        }
+        appendArchiveWindow(sql, params, archivedAfter, archivedBefore);
+        if (after != null) {
+            sql.append(" AND (archived_at, id) < (?, ?)");
+            params.add(Timestamp.from(after.archivedAt()));
+            params.add(after.id());
+        }
+        sql.append(" ORDER BY archived_at DESC, id DESC LIMIT ?");
+        params.add(limit);
+        try {
+            return jdbc.queryList(sql.toString(), bind(params), EventRows::readArchived);
+        } catch (SQLException ex) {
+            throw new EventStoreException("findArchived failed", ex);
+        }
+    }
+
+    @Override
     public boolean reenable(UUID id) {
         Objects.requireNonNull(id, "id must not be null");
         String sql =
-                "UPDATE " + tables.events() + REENABLE_SET + "WHERE id = ? AND status = 'DISABLED'";
+                "UPDATE "
+                        + tables.events()
+                        + REENABLE_SET
+                        + "WHERE id = ? AND status = 'DISABLED'"
+                        + EXCLUDE_BULK;
         try {
             int rows = jdbc.update(sql, ps -> ps.setObject(1, id));
             invalidateIfChanged(rows);
@@ -154,7 +208,8 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
         StringBuilder sub =
                 new StringBuilder("SELECT id FROM ")
                         .append(tables.events())
-                        .append(" WHERE status = 'DISABLED' AND event_type = ?");
+                        .append(" WHERE status = 'DISABLED' AND event_type = ?")
+                        .append(EXCLUDE_BULK);
         List<Object> params = new ArrayList<>();
         params.add(eventType);
         if (createdBefore != null) {
@@ -212,6 +267,122 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
     }
 
     @Override
+    public Instant disabledRetentionTime(Instant engineTime) {
+        try {
+            return jdbc.queryOne(
+                            "SELECT pg_catalog.clock_timestamp()",
+                            ps -> {},
+                            rs -> rs.getTimestamp(1).toInstant())
+                    .orElseThrow();
+        } catch (SQLException ex) {
+            throw new EventStoreException(
+                    "Could not read the database clock for DISABLED retention", ex);
+        }
+    }
+
+    @Override
+    public int purgeExpiredDisabled(DisabledRetentionPolicy policy, int limit) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        requirePositive(limit);
+        List<Object> params = new ArrayList<>();
+        String expired = expiredFilter(policy, params);
+        if (expired.isEmpty()) {
+            return 0;
+        }
+        try {
+            int rows = jdbc.doWork(conn -> deleteExpired(conn, expired, params, limit));
+            invalidateIfChanged(rows);
+            return rows;
+        } catch (SQLException ex) {
+            throw new EventStoreException("purgeExpiredDisabled failed", ex);
+        }
+    }
+
+    private int deleteExpired(Connection conn, String expired, List<Object> params, int limit)
+            throws SQLException {
+        String relayGuard = excludeQueuedCopies(conn, params);
+        String sql =
+                """
+                WITH candidates AS (
+                    SELECT e.id FROM %1$s e
+                    WHERE e.status = 'DISABLED' AND (%2$s) AND %3$s
+                    ORDER BY e.disabled_at, e.id LIMIT ? FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM %1$s e USING candidates c
+                WHERE e.id = c.id AND e.status = 'DISABLED'
+                """
+                        .formatted(tables.events(), expired, relayGuard);
+        params.add(limit);
+        try (var ps = conn.prepareStatement(sql)) {
+            bind(params).bind(ps);
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * A queued copy must remain visible until the job records its failure. Only the archive
+     * migrations install the item table. Resolve it for this batch and recheck absence in the
+     * DELETE snapshot in case another session installed the archive lane between statements.
+     */
+    private String excludeQueuedCopies(Connection conn, List<Object> params) throws SQLException {
+        String items = tables.relayJobItems();
+        try (var ps = conn.prepareStatement("SELECT pg_catalog.to_regclass(?) IS NOT NULL")) {
+            ps.setString(1, items);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                if (rs.getBoolean(1)) {
+                    return "NOT EXISTS (SELECT 1 FROM "
+                            + items
+                            + " i WHERE i.event_id = e.id AND i.status = 'QUEUED')";
+                }
+            }
+        }
+        params.add(items);
+        return "pg_catalog.to_regclass(?) IS NULL";
+    }
+
+    /**
+     * Exclude every override from the default range, including exemptions. Each enabled type
+     * gets its own range so PostgreSQL can use the (event_type, disabled_at, id) index.
+     */
+    private static String expiredFilter(DisabledRetentionPolicy policy, List<Object> params) {
+        var overrides = policy.beforePerType();
+        var ranges = new StringJoiner(" OR ");
+        if (policy.defaultBefore() != null) {
+            params.add(ceilMicros(policy.defaultBefore()));
+            String fallback = "e.disabled_at < ?";
+            if (!overrides.isEmpty()) {
+                String placeholders = String.join(", ", Collections.nCopies(overrides.size(), "?"));
+                fallback += " AND e.event_type NOT IN (" + placeholders + ")";
+                params.addAll(overrides.keySet());
+            }
+            ranges.add("(" + fallback + ")");
+        }
+        for (var entry : overrides.entrySet()) {
+            if (entry.getValue().isPresent()) {
+                ranges.add("(e.event_type = ? AND e.disabled_at < ?)");
+                params.add(entry.getKey());
+                params.add(ceilMicros(entry.getValue().orElseThrow()));
+            }
+        }
+        return ranges.toString();
+    }
+
+    /**
+     * Round strict upper bounds up to the next representable microsecond. The JDBC driver
+     * maps the OffsetDateTime extremes to PostgreSQL infinities for out-of-range cutoffs.
+     */
+    private static OffsetDateTime ceilMicros(Instant value) {
+        if (value.isBefore(FIRST_PG_TIMESTAMP)) {
+            return OffsetDateTime.MIN;
+        }
+        if (value.isAfter(LAST_PG_TIMESTAMP)) {
+            return OffsetDateTime.MAX;
+        }
+        return value.plusNanos(999).truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+    }
+
+    @Override
     public int purgeArchive(Instant archivedBefore, int limit) {
         Objects.requireNonNull(archivedBefore, "archivedBefore must not be null");
         requirePositive(limit);
@@ -237,7 +408,7 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
     @Override
     public ReplayOutcome replayFromArchive(UUID id) {
         Objects.requireNonNull(id, "id must not be null");
-        String sql = replaySql("WHERE id = ?");
+        String sql = replaySql("WHERE id = ?" + EXCLUDE_BULK);
         try {
             ReplayCounts counts =
                     jdbc.queryOne(sql, ps -> ps.setObject(1, id), PostgresOutboxAdmin::readCounts)
@@ -265,17 +436,10 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
         Objects.requireNonNull(eventType, "eventType must not be null");
         requirePositive(limit);
         requireWindow(archivedAfter, archivedBefore);
-        StringBuilder where = new StringBuilder("WHERE event_type = ?");
+        StringBuilder where = new StringBuilder("WHERE event_type = ?").append(EXCLUDE_BULK);
         List<Object> params = new ArrayList<>();
         params.add(eventType);
-        if (archivedAfter != null) {
-            where.append(" AND archived_at > ?");
-            params.add(Timestamp.from(archivedAfter));
-        }
-        if (archivedBefore != null) {
-            where.append(" AND archived_at < ?");
-            params.add(Timestamp.from(archivedBefore));
-        }
+        appendArchiveWindow(where, params, archivedAfter, archivedBefore);
         if (after != null) {
             // Keyset on the pair, not on archived_at alone: rows can share an archived_at, and a
             // timestamp-only cursor would skip whichever tied row the previous LIMIT cut off.
@@ -327,11 +491,9 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
      * <p>Replay advances the archived version even if the same worker will claim the row again.
      * Only legacy rows without a recorded version start at zero (ADR-0033).
      *
-     * <p>{@code created_at} is the moment of the replay, not the original publish time: it is the
-     * column {@link #purgeDisabled} ages rows by, {@link #reenableAll} bounds on and {@link
-     * #findByStatus} pages by, so an archived-long-ago event re-entered with its old timestamp
-     * would be purged by the next retention sweep and would land on the last admin page. The
-     * original publish time stays readable in the archive until the row is actually moved.
+     * <p>{@code created_at} is the moment of the replay. {@link #purgeDisabled} and
+     * {@link #reenableAll} use it for manual age filters and {@link #findByStatus} for paging.
+     * A replayed event enters the live queue with a fresh position and no disabling time.
      *
      * <p>The trailing {@code cursor_*} columns carry the {@code (archived_at, id)} of the last row
      * the batch considered — replayed or skipped alike — so the caller's sweep advances past rows
@@ -393,6 +555,21 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
     private record ReplayCounts(
             int found, int inserted, int idInUse, @Nullable ArchiveCursor cursor) {}
 
+    private static void appendArchiveWindow(
+            StringBuilder where,
+            List<Object> params,
+            @Nullable Instant archivedAfter,
+            @Nullable Instant archivedBefore) {
+        if (archivedAfter != null) {
+            where.append(" AND archived_at > ?");
+            params.add(Timestamp.from(archivedAfter));
+        }
+        if (archivedBefore != null) {
+            where.append(" AND archived_at < ?");
+            params.add(Timestamp.from(archivedBefore));
+        }
+    }
+
     private static OutboxJdbcRunner.ParameterBinder bind(List<Object> params) {
         return ps -> {
             for (int i = 0; i < params.size(); i++) {
@@ -424,7 +601,7 @@ public final class PostgresOutboxAdmin implements OutboxAdmin {
      * costing correctness. Stale gauges for up to one TTL are the whole downside.
      *
      * <p>A bulk sweep invalidates once per batch, not once per pass: {@code RetentionTask} calls
-     * {@link #purgeDisabled} in a loop, and each batch genuinely changes the counts, so the cache
+     * {@link #purgeExpiredDisabled} in a loop, and each batch genuinely changes the counts, so the cache
      * would be serving numbers it knows to be wrong if the invalidation waited for the last one.
      * The cost of a long catch-up pass is one extra invalidation per batch.
      */

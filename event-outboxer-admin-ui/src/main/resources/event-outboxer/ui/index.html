@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Event Outboxer</title>
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <noscript>Enable JavaScript to use Event Outboxer.</noscript>
+  <section id="welcome" aria-labelledby="welcome-title">
+    <div class="login-panel">
+      <div class="brand"><span data-icon="brand"></span>Event Outboxer</div>
+      <h1 id="welcome-title">Sign in</h1>
+      <p class="service"><span data-icon="server"></span><span data-service>Loading configuration…</span></p>
+      <form id="login" method="post" hidden>
+        <div id="username-field" hidden>
+          <label for="username">Username</label>
+          <input id="username" autocomplete="username" autocapitalize="off" spellcheck="false">
+        </div>
+        <div>
+          <label for="secret" id="secret-label">Password</label>
+          <div class="input-group">
+            <input id="secret" type="password" required autocomplete="off" spellcheck="false">
+            <button type="button" class="icon" id="reveal" aria-label="Show password" data-icon="eye"></button>
+          </div>
+        </div>
+        <button class="primary" type="submit">Sign in <span data-icon="right"></span></button>
+      </form>
+      <p role="alert" id="login-error" hidden></p>
+      <div class="hint" id="privacy" hidden><span data-icon="shield"></span>Credentials stay in this tab until you sign out or reload.</div>
+    </div>
+  </section>
+  <div id="workspace" hidden>
+    <aside id="sidebar">
+      <a class="brand" href="#dashboard"><span data-icon="brand"></span>Event Outboxer</a>
+      <nav aria-label="Main navigation">
+        <a href="#dashboard"><span data-icon="grid"></span><span>Dashboard</span></a>
+        <a href="#events"><span data-icon="layers"></span><span>Events</span></a>
+        <a href="#disabled"><span data-icon="pause"></span><span>Disabled</span></a>
+        <a href="#archive"><span data-icon="archive"></span><span>Archive</span></a>
+        <a href="#relay" hidden><span data-icon="send"></span><span>Stream Relay</span></a>
+        <a href="#workers"><span data-icon="server"></span><span>Workers</span></a>
+      </nav>
+      <div class="account">
+        <span data-icon="shield"></span>
+        <div><strong>Administrator</strong><small id="auth-name"></small></div>
+        <button class="icon" type="button" id="logout" title="Sign out" aria-label="Sign out" data-icon="logout"></button>
+      </div>
+    </aside>
+    <div id="surface">
+      <header>
+        <button type="button" class="icon" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false" id="menu" data-icon="menu"></button>
+        <div class="service"><span data-icon="server"></span><span data-service></span></div>
+        <form id="lookup" role="search">
+          <span data-icon="search"></span>
+          <input id="uuid" type="search" autocomplete="off" aria-label="Find event by UUID" placeholder="Find event by UUID" required>
+          <kbd>/</kbd>
+        </form>
+        <button type="button" class="icon" id="theme" aria-label="Switch to dark theme" data-icon="moon"></button>
+      </header>
+      <main tabindex="-1">
+        <div id="page-header"></div>
+        <div id="notice" role="status" hidden></div>
+        <div id="content"></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="action" aria-labelledby="action-title"></dialog>
+</body>
+</html>

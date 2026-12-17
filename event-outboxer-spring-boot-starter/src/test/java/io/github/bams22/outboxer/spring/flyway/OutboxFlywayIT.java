@@ -73,10 +73,11 @@ class OutboxFlywayIT {
     @DisplayName("every shipped lane is applied through the outbox's own history table")
     void outboxSchemaMigrated() throws SQLException {
         assertThat(tables(dataSource, "event_outboxer"))
-                .contains("events", "workers", "event_archive", "entity_locks");
+                .contains("events", "workers", "event_archive", "entity_locks", "relay_requests");
         assertThat(versions(dataSource, "event_outboxer"))
                 .containsExactly(
-                        "001", "002", "003", "004", "005", "006", "007", "008", "009", "010");
+                        "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011",
+                        "012", "013", "014", "015", "016");
         assertThat(context.getBean(OutboxFlywayMigrationInitializer.class)).isNotNull();
         // The lease probe is @DependsOnDatabaseInitialization: it only passed because the
         // detector ordered it after the outbox migrations.
@@ -140,7 +141,9 @@ class OutboxFlywayIT {
         }
     }
 
-    /** The engine refuses to start without a handler; the tests only care about the schema. */
+    /**
+     * The engine refuses to start without a handler; the tests only care about the schema.
+     */
     static final class NoopHandler implements EventHandler<String> {
         @Override
         public EventType<String> type() {

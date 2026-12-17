@@ -28,7 +28,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
  * A lane adopted late (ADR-0028): the application ran without {@code
- * event-outboxer-lock-postgres-lease} — core and archive migrations up to V010 applied — and adds
+ * event-outboxer-lock-postgres-lease} — core and archive migrations up to V016 applied — and adds
  * the module afterwards. V005 is then lower than the current schema version; the starter's instance
  * runs with {@code outOfOrder}, so it applies instead of failing validation.
  */
@@ -59,7 +59,7 @@ class OutboxFlywayLateLaneIT {
     }
 
     @Test
-    @DisplayName("lock lane added after V010 → V005 applies out of order on the next start")
+    @DisplayName("lock lane added after V016 → V005 applies out of order on the next start")
     void lockLaneAdoptedLate() {
         ApplicationContextRunner runner =
                 new ApplicationContextRunner()
@@ -79,19 +79,19 @@ class OutboxFlywayLateLaneIT {
                             assertThat(OutboxFlywayIT.versions(dataSource, "event_outboxer"))
                                     .containsExactly(
                                             "001", "002", "003", "004", "006", "007", "008", "009",
-                                            "010");
+                                            "010", "011", "012", "013", "014", "015", "016");
                             assertThat(OutboxFlywayIT.tables(dataSource, "event_outboxer"))
                                     .doesNotContain("entity_locks");
                         });
 
-        // 2. The lease module is added later: V005 is below the schema's V010.
+        // The lease module is added later, with V005 below the schema's V016.
         runner.run(
                 ctx -> {
                     assertThat(ctx).hasNotFailed();
                     assertThat(OutboxFlywayIT.versions(dataSource, "event_outboxer"))
                             .containsExactly(
                                     "001", "002", "003", "004", "006", "007", "008", "009", "010",
-                                    "005");
+                                    "011", "012", "013", "014", "015", "016", "005");
                     assertThat(OutboxFlywayIT.tables(dataSource, "event_outboxer"))
                             .contains("entity_locks");
                 });
@@ -100,6 +100,6 @@ class OutboxFlywayLateLaneIT {
         runner.run(
                 ctx ->
                         assertThat(OutboxFlywayIT.versions(dataSource, "event_outboxer"))
-                                .hasSize(10));
+                                .hasSize(16));
     }
 }

@@ -101,7 +101,9 @@ public class OutboxAdminEndpoint {
         return body;
     }
 
-    /** Single event by id: the active table first, then the archive. */
+    /**
+     * Single event by id, looking in the active table first and then the archive.
+     */
     @ReadOperation
     public @Nullable Map<String, @Nullable Object> event(@Selector String id) {
         if ("pending-types".equals(id)) {
@@ -228,6 +230,7 @@ public class OutboxAdminEndpoint {
         m.put("attempts", e.attempts());
         m.put("createdAt", e.createdAt().toString());
         m.put("runAt", e.runAt().toString());
+        m.put("disabledAt", e.disabledAt() == null ? null : e.disabledAt().toString());
         m.put("lastFailReason", e.lastFailReason());
         m.put("dedupKey", e.dedupKey());
         m.put("payloadFormat", e.payloadFormat());
