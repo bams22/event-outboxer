@@ -25,7 +25,7 @@
     <properties>
         <java.version>25</java.version>
         <maven.compiler.release>25</maven.compiler.release>
-        <outboxer.version>0.11.0</outboxer.version>
+        <outboxer.version>0.12.0</outboxer.version>
     </properties>
 
     <dependencyManagement>
@@ -111,7 +111,6 @@
         <profile>
             <id>admin-ui</id>
             <properties>
-                <outboxer.version>0.12.0-SNAPSHOT</outboxer.version>
                 <spring-boot.run.profiles>admin-ui</spring-boot.run.profiles>
             </properties>
             <dependencies>

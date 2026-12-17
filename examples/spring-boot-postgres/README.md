@@ -56,17 +56,14 @@ queued confirmation for order <id> (attempt 1)
 
 ## Open the admin UI
 
-The optional `admin-ui` Maven profile uses the local 0.12.0 snapshot. It
-adds the UI dependency and activates the matching Spring profile for
-`spring-boot:run`. The usual example still uses the released BOM. Start
-with a fresh demo database or follow both upgrade procedures above.
+The optional `admin-ui` Maven profile adds the UI dependency and activates
+the matching Spring profile for `spring-boot:run`. Start with a fresh demo
+database or follow both upgrade procedures above.
 
-From the repository root, install the snapshot and start the example
-with PostgreSQL running. Supply `OUTBOX_ADMIN_USERNAME` and
+Start the example with PostgreSQL running. Supply `OUTBOX_ADMIN_USERNAME` and
 `OUTBOX_ADMIN_PASSWORD` through the environment before launching it.
 
 ```bash
-./mvnw -B -ntp -DskipTests install
 cd examples/spring-boot-postgres
 docker compose up -d
 ../../mvnw -Padmin-ui spring-boot:run
@@ -122,7 +119,7 @@ a successful retry, and `OutboxAdmin.replayFromArchive` with the running engine.
 ```
 
 To try a locally installed build, pass its version with
-`-Doutboxer.version=0.12.0-SNAPSHOT`.
+`-Doutboxer.version=<local-version>`.
 
 ## Try the publication rollback guarantee
 

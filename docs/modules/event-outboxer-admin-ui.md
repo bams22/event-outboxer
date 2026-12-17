@@ -18,9 +18,9 @@ import the [BOM](event-outboxer-bom.md) and add one dependency.
 </dependency>
 ```
 
-The module is new in 0.12. Use `0.12.0-SNAPSHOT` for a local build of this
-checkout. The JAR includes the HTML, CSS and JavaScript. Building and serving
-it requires no Node.js, CDN or separate web server. The default screens
+The module is available from 0.12. The JAR includes the HTML, CSS and
+JavaScript. Building and serving it requires no Node.js, CDN or separate
+web server. The default screens
 use existing tables. For optional [Stream Relay](../STREAM_RELAY_ADMIN.md),
 apply the [relay migrations](../STORAGE.md#relay-administration-rollout).
 When upgrading from 0.10, follow the

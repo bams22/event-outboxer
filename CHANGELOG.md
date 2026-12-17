@@ -5,7 +5,7 @@ All notable changes to this project are documented here. Format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [0.12.0] — 2026-12-17
 
 ### Upgrade
 - Plan [V011–V014](docs/STORAGE.md#relay-administration-rollout) before
@@ -42,6 +42,10 @@ All notable changes to this project are documented here. Format follows
 - [Admin REST](docs/modules/event-outboxer-admin-rest.md) can read queue
   totals, worker heartbeats and paginated archive entries. Archive lookup
   by ID can now target the archived row even when the active ID is in use.
+- Configure the [outbox Flyway history table](docs/CONFIGURATION.md#event-outboxerflyway)
+  with `event-outboxer.flyway.table`. The
+  [rollback guide](docs/STORAGE.md#rolling-back-to-0100) includes a script
+  for restoring the 0.10.0 migration checksums.
 
 ### Changed
 - Automatic `disabled-older-than` cleanup counts from the latest
