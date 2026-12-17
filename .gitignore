@@ -43,4 +43,5 @@ target/
 !**/*.md
 
 docs/notes
+/docs/superpowers/
 .codex
