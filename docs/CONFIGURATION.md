@@ -77,6 +77,7 @@ event-outboxer:
 
   flyway:                            # starter-managed Flyway instance (ADR-0028); locations are fixed
     enabled: true                    # false = apply the shipped SQL through your own tooling
+    table: flyway_schema_history     # history table name inside storage.schema
     url: null                        # dedicated migration connection; null = the outbox DataSource
     user: null                       # with url unset: derive a connection from the outbox DataSource
     password: null
@@ -354,9 +355,7 @@ the application's `spring.flyway.*` instance:
   from properties and must not be added to `spring.flyway.locations`
   (they live outside `db/migration/` precisely so the application's
   instance never scans them);
-- **own history table** — `flyway_schema_history` inside
-  `event-outboxer.storage.schema`; the application's history table and
-  version sequence are untouched;
+- **own history table** — inside `event-outboxer.storage.schema`;
 - `outOfOrder` is on: a lane adopted later (the lease module added
   after core migrations ran) applies without a validation error.
 
@@ -367,6 +366,10 @@ Properties:
   `${eventOutboxerSchema}` placeholder is still fed into the
   application's instance — or the Liquibase changelogs under
   `db/changelog/outbox/*`).
+- `table` — unqualified name of the outbox history table. The default is
+  `flyway_schema_history`. Use a separate table name if both Flyway instances
+  share a schema. If outbox migrations have already run, rename the existing
+  history table to the new name before starting with the new setting.
 - `url` — JDBC URL of a dedicated migration connection, e.g. for a DDL
   role separate from the application role. Default `null`: migrate
   through the outbox `DataSource` (`@OutboxDataSource`-qualified bean,

@@ -130,6 +130,11 @@ public class OutboxProperties {
         private boolean enabled = true;
 
         /**
+         * Name of the outbox Flyway history table inside {@code event-outboxer.storage.schema}.
+         */
+        private String table = "flyway_schema_history";
+
+        /**
          * JDBC URL of a dedicated migration connection. {@code null} (default): migrate through the
          * outbox {@code DataSource} (the {@code @OutboxDataSource}-qualified bean, else the unique
          * / {@code @Primary} one — ADR-0024).

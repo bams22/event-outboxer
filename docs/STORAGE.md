@@ -535,9 +535,24 @@ Skip this step for a fresh database. For Liquibase, use the updated
    ([ADR-0037](adr/0037-claim-time-dedup-coalescing.md)).
    Avoid a blanket repair of unrelated history entries.
 
-For rollback, stop new migration jobs and restore only the original
-checksums that the script changed before restarting an older migrator.
-Keep the history for any new migrations that were actually applied.
+### Rolling back to 0.10.0
+
+Stop 0.11.0 migration jobs and keep
+[disabled retention](#disabled-retention-rollout) off. Run the
+[manual rollback script](../event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway-rollback.sql)
+before starting a 0.10.0 migrator. For a custom history table or recorded
+script path, use the same adjustments as for the upgrade script.
+
+```bash
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -f event-outboxer-storage-postgres/src/main/resources/event-outboxer/upgrade/0.11.0-flyway-rollback.sql
+```
+
+The script restores the 0.10.0 checksums for matching V001–V009 entries.
+A second run updates zero rows. The applied V010–V016 changes and their
+history entries are preserved. The starter's default Flyway validation
+ignores these as [future migrations](https://documentation.red-gate.com/fd/flyway-ignore-migration-patterns-setting-277579002.html).
+Before upgrading to 0.11.0 again, rerun the manual upgrade script.
 
 ### Reapplying the SQL
 
@@ -583,9 +598,9 @@ refresh — nothing to list in `spring.flyway.locations`:
 - locations are fixed: core + archive always, lock whenever
   `event-outboxer-lock-postgres-lease` is on the classpath;
 - `schemas` = `event-outboxer.storage.schema`: the schema is created
-  when missing and the instance keeps its own `flyway_schema_history`
-  **inside it** — the application's history table and version sequence
-  are never touched;
+  when missing and stores the outbox history table. Its name is
+  `flyway_schema_history` by default and can be set with
+  [`event-outboxer.flyway.table`](CONFIGURATION.md#event-outboxerflyway);
 - `outOfOrder` is on, so adopting a lane later (adding the lease module
   after core migrations already ran) applies cleanly;
 - it connects through the outbox `DataSource` (ADR-0024 resolution),

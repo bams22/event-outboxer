@@ -66,9 +66,10 @@ therefore a version sequence) with the application that embeds it.
      `event-outboxer-lock-postgres-lease` is present. Nothing is read
      from, or needs to be written to, `spring.flyway.locations`;
    - `schemas` = `event-outboxer.storage.schema`, so the instance
-     creates the schema when missing and keeps its own
-     `flyway_schema_history` **inside** it — the application's
-     `public.flyway_schema_history` and version sequence are untouched;
+     creates the schema when missing and keeps its history table inside it;
+   - `table` = `event-outboxer.flyway.table`, defaulting to
+     `flyway_schema_history`. Use distinct table names when the two Flyway
+     instances share a schema;
    - the `${eventOutboxerSchema}` placeholder is set from the same
      property;
    - `outOfOrder=true`: the lanes touch disjoint tables, so a lane
@@ -167,8 +168,8 @@ checksums through explicit per-changeset entries.
 
 ### Operations
 
-- Two history tables: `public.flyway_schema_history` (application)
-  and `<outbox schema>.flyway_schema_history` (outbox). Boot's
+- By default the application uses `public.flyway_schema_history` and
+  the outbox uses `<outbox schema>.flyway_schema_history`. Boot's
   `/actuator/flyway` endpoint lists only the application's instance;
   the outbox instance logs applied migrations at INFO on start.
 - Migrations run during context refresh, before the engine's

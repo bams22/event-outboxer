@@ -29,8 +29,9 @@ import org.springframework.util.ClassUtils;
  *   <li>locations: {@link OutboxFlywayLocations#resolve(ClassLoader)} — fixed, never read from
  *       properties;
  *   <li>{@code schemas} = {@code event-outboxer.storage.schema}: Flyway creates the schema when
- *       missing and keeps its own {@code flyway_schema_history} inside it, so the application's
- *       history table is never touched;
+ *       missing;
+ *   <li>{@code table} = {@code event-outboxer.flyway.table}: the history table inside that schema,
+ *       defaulting to {@code flyway_schema_history};
  *   <li>placeholder {@code eventOutboxerSchema} = the same schema — the single source of truth for
  *       the adapter's SQL and the DDL;
  *   <li>{@code outOfOrder = true}: the shipped lanes (core / archive / lock) touch disjoint tables,
@@ -83,6 +84,7 @@ public final class OutboxFlywayFactory {
                 .dataSource(migrationDataSource(flyway, outboxDataSource, loader))
                 .locations(OutboxFlywayLocations.resolve(loader).toArray(String[]::new))
                 .schemas(schema)
+                .table(flyway.getTable())
                 .placeholders(Map.of(SCHEMA_PLACEHOLDER, schema))
                 .outOfOrder(true)
                 .baselineOnMigrate(flyway.isBaselineOnMigrate())
